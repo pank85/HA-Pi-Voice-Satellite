@@ -20,11 +20,13 @@
           <label for="satellite_host">Satellite host</label>
           <input id="satellite_host" name="satellite_host" type="text" required
                  placeholder="192.0.2.10" value="{{ values.satellite.host }}">
+          <p class="hint">IP address or hostname of the ESPHome Voice satellite device on your LAN.</p>
         </div>
         <div class="field">
           <label for="satellite_port">Satellite port</label>
           <input id="satellite_port" name="satellite_port" type="number" min="1" max="65535" required
                  value="{{ values.satellite.port }}">
+          <p class="hint">Port of the satellite's native API. ESPHome uses 6053 by default.</p>
         </div>
       </div>
     </section>
@@ -36,6 +38,7 @@
           <label for="stt_uri">STT URI</label>
           <input id="stt_uri" name="stt_uri" type="text" required
                  placeholder="tcp://127.0.0.1:10300" value="{{ values.stt.uri }}">
+          <p class="hint">Wyoming endpoint of the Whisper service, e.g. <code>tcp://host:10300</code>.</p>
         </div>
         <div class="field">
           <label for="stt_model">Whisper model</label>
@@ -48,11 +51,13 @@
             <option value="medium">
             <option value="large-v3">
           </datalist>
+          <p class="hint">Model size. Larger = more accurate but slower and more RAM. Downloaded automatically on first use.</p>
         </div>
         <div class="field">
           <label for="stt_language">Whisper language</label>
           <input id="stt_language" name="stt_language" type="text" required
                  placeholder="el" value="{{ values.stt.language }}">
+          <p class="hint">ISO code of the spoken language (<code>el</code>, <code>en</code>). Pinning it improves accuracy.</p>
         </div>
       </div>
     </section>
@@ -64,16 +69,19 @@
           <label for="tts_uri">TTS URI</label>
           <input id="tts_uri" name="tts_uri" type="text" required
                  placeholder="tcp://127.0.0.1:10200" value="{{ values.tts.uri }}">
+          <p class="hint">Wyoming endpoint of the Piper service, e.g. <code>tcp://host:10200</code>.</p>
         </div>
         <div class="field">
           <label for="tts_voice">Piper voice</label>
           <input id="tts_voice" name="tts_voice" type="text" required
                  value="{{ values.tts.voice }}">
+          <p class="hint">Voice id as <code>language-speaker-quality</code>, e.g. <code>el_GR-rapunzelina-medium</code>. Downloaded on first use.</p>
         </div>
         <div class="field">
           <label for="tts_length_scale">Piper length scale</label>
           <input id="tts_length_scale" name="tts_length_scale" type="number" step="0.05" min="0.1" required
                  value="{{ values.tts.length_scale }}">
+          <p class="hint">Speaking speed. <code>1.0</code> is the voice's normal pace; higher is slower, lower is faster.</p>
         </div>
       </div>
     </section>
@@ -85,11 +93,13 @@
           <label for="hermes_base_url">Hermes base URL</label>
           <input id="hermes_base_url" name="hermes_base_url" type="text" required
                  placeholder="http://127.0.0.1:8642/v1" value="{{ values.hermes.base_url }}">
+          <p class="hint">OpenAI-compatible chat endpoint used for the conversation, e.g. <code>http://host:8642/v1</code>.</p>
         </div>
         <div class="field">
           <label for="hermes_model">Hermes model</label>
           <input id="hermes_model" name="hermes_model" type="text" required
                  value="{{ values.hermes.model }}">
+          <p class="hint">Model name sent to that endpoint on every chat request.</p>
         </div>
       </div>
     </section>
@@ -104,16 +114,19 @@
               <option value="{{ rate }}" {% if values.service.output_sample_rate|string == rate|string %}selected{% endif %}>{{ rate }}</option>
             {% endfor %}
           </select>
+          <p class="hint">PCM rate sent to the satellite speaker. Must match the hardware; 48000 is the Voice PE default.</p>
         </div>
         <div class="field">
           <label for="silence_seconds">Silence seconds</label>
           <input id="silence_seconds" name="silence_seconds" type="number" step="0.1" min="0.1" required
                  value="{{ values.service.silence_seconds }}">
+          <p class="hint">How much silence ends your recording. Lower = faster replies but may cut you off.</p>
         </div>
         <div class="field">
           <label for="speech_threshold">Speech threshold (RMS 1–32767)</label>
           <input id="speech_threshold" name="speech_threshold" type="number" min="1" max="32767" required
                  value="{{ values.service.speech_threshold }}">
+          <p class="hint">Audio level above which sound counts as speech. Raise it in noisy rooms, lower it for quiet speech.</p>
         </div>
         <div class="field">
           <label for="log_level">Log level</label>
@@ -122,6 +135,7 @@
               <option value="{{ level }}" {% if values.service.log_level|upper == level %}selected{% endif %}>{{ level }}</option>
             {% endfor %}
           </select>
+          <p class="hint">Verbosity of the service log shown on the Status page. DEBUG is noisy but useful for troubleshooting.</p>
         </div>
       </div>
     </section>
@@ -143,6 +157,7 @@
           </label>
           <input id="api_server_key" name="api_server_key" type="password" value=""
                  autocomplete="new-password" placeholder="Enter new key to update">
+          <p class="hint">Bearer key for the Hermes API calls. Must match the key the Hermes endpoint expects.</p>
         </div>
         <div class="field">
           <label for="satellite_noise_psk">
@@ -155,6 +170,7 @@
           </label>
           <input id="satellite_noise_psk" name="satellite_noise_psk" type="password" value=""
                  autocomplete="new-password" placeholder="Enter new PSK to update">
+          <p class="hint">Shared Noise PSK for the encrypted connection to the satellite. Must match the one in the firmware secrets.</p>
         </div>
       </div>
     </section>
