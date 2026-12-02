@@ -37,10 +37,10 @@ def _make_settings(**overrides: Any) -> Settings:
     defaults: dict[str, Any] = {
         "satellite_host": "192.168.1.50",
         "hermes_api_key": SECRET_API_KEY,
-        "stt_uri": "tcp://172.16.0.50:10300",
+        "stt_uri": "tcp://192.0.2.20:10300",
         "hermes_base_url": "http://127.0.0.1:8642/v1",
         "hermes_model": "hermes-agent",
-        "tts_uri": "tcp://172.16.0.50:10200",
+        "tts_uri": "tcp://192.0.2.20:10200",
         "tts_voice": "el_GR-rapunzelina-medium",
         "request_timeout": 5.0,
         "output_sample_rate": 16000,
@@ -202,7 +202,7 @@ async def test_wyoming_stt_wire_protocol_order_metadata_and_greek() -> None:
 
     # Use 22050 Hz and > STT_CHUNK_BYTES to verify actual PCM metadata & chunking
     pcm = PCM(audio=b"\x10\x00" * (STT_CHUNK_BYTES // 2 + 123), rate=22050)
-    settings = _make_settings(stt_uri="tcp://172.16.0.50:10300")
+    settings = _make_settings(stt_uri="tcp://192.0.2.20:10300")
     stt = WyomingSTT(settings, client_factory=factory)
 
     transcript = await stt.transcribe(pcm)
@@ -210,7 +210,7 @@ async def test_wyoming_stt_wire_protocol_order_metadata_and_greek() -> None:
     assert transcript == greek_text
     assert len(clients) == 1
     client = clients[0]
-    assert client.uri == "tcp://172.16.0.50:10300"
+    assert client.uri == "tcp://192.0.2.20:10300"
     assert client.connected is True
     assert client.disconnected is True
     assert client.writer_double.closed is True
@@ -267,7 +267,7 @@ async def test_wyoming_stt_opens_new_connection_per_turn_and_allows_empty_transc
 async def test_wyoming_stt_rejects_eof_error_malformed_and_oversize_and_closes(
     incoming_events: list[Event | None],
 ) -> None:
-    client = ScriptedWyomingClient("tcp://172.16.0.50:10300", incoming_events)
+    client = ScriptedWyomingClient("tcp://192.0.2.20:10300", incoming_events)
     stt = WyomingSTT(_make_settings(), client_factory=lambda _uri: client)
     pcm = PCM(audio=b"\x01\x00" * 16, rate=16000)
 
@@ -304,7 +304,7 @@ async def test_wyoming_stt_timeout_and_cancellation_cleanup() -> None:
         await asyncio.sleep(10)
         return None
 
-    timeout_client = ScriptedWyomingClient("tcp://172.16.0.50:10300", on_read=hang_read)
+    timeout_client = ScriptedWyomingClient("tcp://192.0.2.20:10300", on_read=hang_read)
     stt_fast = WyomingSTT(
         _make_settings(request_timeout=0.05),
         client_factory=lambda _uri: timeout_client,
@@ -322,7 +322,7 @@ async def test_wyoming_stt_timeout_and_cancellation_cleanup() -> None:
         await asyncio.Event().wait()
         return None
 
-    cancel_client = ScriptedWyomingClient("tcp://172.16.0.50:10300", on_read=wait_forever)
+    cancel_client = ScriptedWyomingClient("tcp://192.0.2.20:10300", on_read=wait_forever)
     stt_cancel = WyomingSTT(
         _make_settings(request_timeout=5.0),
         client_factory=lambda _uri: cancel_client,
@@ -360,7 +360,7 @@ async def test_wyoming_tts_wire_voice_greek_and_resampling_22050_to_16000() -> N
         return client
 
     settings = _make_settings(
-        tts_uri="tcp://172.16.0.50:10200",
+        tts_uri="tcp://192.0.2.20:10200",
         tts_voice="el_GR-rapunzelina-medium",
         output_sample_rate=16000,
     )
@@ -378,7 +378,7 @@ async def test_wyoming_tts_wire_voice_greek_and_resampling_22050_to_16000() -> N
 
     assert len(clients) == 1
     client = clients[0]
-    assert client.uri == "tcp://172.16.0.50:10200"
+    assert client.uri == "tcp://192.0.2.20:10200"
     assert client.disconnected is True
     sent = await client.sent_events()
     assert len(sent) == 1
@@ -391,7 +391,7 @@ async def test_wyoming_tts_wire_voice_greek_and_resampling_22050_to_16000() -> N
 async def test_wyoming_tts_identity_rate_preservation() -> None:
     source = _sine_pcm(16000, 0.2)
     client = ScriptedWyomingClient(
-        "tcp://172.16.0.50:10200",
+        "tcp://192.0.2.20:10200",
         [
             AudioStart(rate=16000, width=2, channels=1).event(),
             AudioChunk(rate=16000, width=2, channels=1, audio=source.audio).event(),
@@ -478,7 +478,7 @@ async def test_wyoming_tts_identity_rate_preservation() -> None:
 async def test_wyoming_tts_rejects_malformed_order_eof_error_absent_audio_and_closes(
     events: list[Event | None],
 ) -> None:
-    client = ScriptedWyomingClient("tcp://172.16.0.50:10200", events)
+    client = ScriptedWyomingClient("tcp://192.0.2.20:10200", events)
     tts = WyomingTTS(_make_settings(), client_factory=lambda _uri: client)
 
     with pytest.raises(ServiceError) as exc_info:
@@ -506,7 +506,7 @@ async def test_wyoming_tts_rejects_oversize_stream_immediately_and_closes() -> N
 
         return on_read
 
-    client = ScriptedWyomingClient("tcp://172.16.0.50:10200", on_read=make_reader())
+    client = ScriptedWyomingClient("tcp://192.0.2.20:10200", on_read=make_reader())
     tts = WyomingTTS(_make_settings(), client_factory=lambda _uri: client)
 
     with pytest.raises(ServiceError, match="maximum"):
@@ -523,7 +523,7 @@ async def test_wyoming_tts_timeout_and_cancellation_cleanup() -> None:
         await asyncio.sleep(10)
         return None
 
-    timeout_client = ScriptedWyomingClient("tcp://172.16.0.50:10200", on_read=hang_mid_stream)
+    timeout_client = ScriptedWyomingClient("tcp://192.0.2.20:10200", on_read=hang_mid_stream)
     tts_fast = WyomingTTS(
         _make_settings(request_timeout=0.05),
         client_factory=lambda _uri: timeout_client,
@@ -542,7 +542,7 @@ async def test_wyoming_tts_timeout_and_cancellation_cleanup() -> None:
         await asyncio.Event().wait()
         return None
 
-    cancel_client = ScriptedWyomingClient("tcp://172.16.0.50:10200", on_read=block_on_chunk)
+    cancel_client = ScriptedWyomingClient("tcp://192.0.2.20:10200", on_read=block_on_chunk)
     tts_cancel = WyomingTTS(_make_settings(), client_factory=lambda _uri: cancel_client)
 
     task = asyncio.create_task(tts_cancel.synthesize("Δοκιμή"))
@@ -564,7 +564,7 @@ async def test_wyoming_tts_timeout_and_cancellation_cleanup() -> None:
     [
         ("http://127.0.0.1:8642/v1", "http://127.0.0.1:8642/v1/chat/completions"),
         ("http://127.0.0.1:8642/v1/", "http://127.0.0.1:8642/v1/chat/completions"),
-        ("http://172.16.0.50:8642/v1", "http://172.16.0.50:8642/v1/chat/completions"),
+        ("http://192.0.2.20:8642/v1", "http://192.0.2.20:8642/v1/chat/completions"),
         ("http://127.0.0.1:8642/v1/chat/completions", "http://127.0.0.1:8642/v1/chat/completions"),
     ],
 )
@@ -788,12 +788,12 @@ async def test_wyoming_default_from_uri_factory_and_connect_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stt_client = ScriptedWyomingClient(
-        "tcp://172.16.0.50:10300",
+        "tcp://192.0.2.20:10300",
         [Transcript(text="Γεια").event()],
     )
     tts_audio = _sine_pcm(22050, 0.1)
     tts_client = ScriptedWyomingClient(
-        "tcp://172.16.0.50:10200",
+        "tcp://192.0.2.20:10200",
         [
             AudioStart(rate=22050, width=2, channels=1).event(),
             AudioChunk(rate=22050, width=2, channels=1, audio=tts_audio.audio).event(),
@@ -816,13 +816,13 @@ async def test_wyoming_default_from_uri_factory_and_connect_failures(
     assert await stt.transcribe(PCM(audio=b"\x01\x00" * 16, rate=16000)) == "Γεια"
     out_pcm = await tts.synthesize("Γεια")
     assert out_pcm.rate == 16000
-    assert requested_uris == ["tcp://172.16.0.50:10300", "tcp://172.16.0.50:10200"]
+    assert requested_uris == ["tcp://192.0.2.20:10300", "tcp://192.0.2.20:10200"]
 
     # Connect error & connect timeout still invoke disconnect cleanup
     async def fail_connect() -> None:
         raise ConnectionRefusedError("refused")
 
-    refused_client = ScriptedWyomingClient("tcp://172.16.0.50:10300", on_connect=fail_connect)
+    refused_client = ScriptedWyomingClient("tcp://192.0.2.20:10300", on_connect=fail_connect)
     with pytest.raises(ServiceError, match="failed"):
         await WyomingSTT(settings, client_factory=lambda _u: refused_client).transcribe(
             PCM(audio=b"\x01\x00" * 16, rate=16000)
@@ -832,7 +832,7 @@ async def test_wyoming_default_from_uri_factory_and_connect_failures(
     async def slow_connect() -> None:
         await asyncio.sleep(10)
 
-    slow_client = ScriptedWyomingClient("tcp://172.16.0.50:10200", on_connect=slow_connect)
+    slow_client = ScriptedWyomingClient("tcp://192.0.2.20:10200", on_connect=slow_connect)
     with pytest.raises(ServiceError, match="timed out"):
         await WyomingTTS(
             _make_settings(request_timeout=0.05),
@@ -875,7 +875,7 @@ async def test_wyoming_tts_per_turn_isolation_empty_flood_and_input_bounds() -> 
     flood_events.extend(
         AudioChunk(rate=22050, width=2, channels=1, audio=b"").event() for _ in range(70)
     )
-    flood_client = ScriptedWyomingClient("tcp://172.16.0.50:10200", flood_events)
+    flood_client = ScriptedWyomingClient("tcp://192.0.2.20:10200", flood_events)
     with pytest.raises(ServiceError, match="empty"):
         await WyomingTTS(_make_settings(), client_factory=lambda _u: flood_client).synthesize("Δοκιμή")
     assert flood_client.disconnect_calls == 1

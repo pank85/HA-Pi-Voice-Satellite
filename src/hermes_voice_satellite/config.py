@@ -53,10 +53,10 @@ class Settings:
     satellite_port: int = 6053
     satellite_noise_psk: str | None = field(default=None, repr=False)
     satellite_password: str | None = field(default=None, repr=False)
-    stt_uri: str = "tcp://172.16.0.50:10300"
+    stt_uri: str = "tcp://127.0.0.1:10300"
     hermes_base_url: str = "http://127.0.0.1:8642/v1"
     hermes_model: str = "hermes-agent"
-    tts_uri: str = "tcp://172.16.0.50:10200"
+    tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
     request_timeout: float = 60.0
     max_capture_seconds: float = 30.0
@@ -221,7 +221,7 @@ def load_settings(
         max_value=65535,
     )
     stt_uri = _validate_uri(
-        _pick("stt", "uri", "STT_URI", "tcp://172.16.0.50:10300"),
+        _pick("stt", "uri", "STT_URI", "tcp://127.0.0.1:10300"),
         "stt_uri",
         allowed_schemes=frozenset({"tcp"}),
         require_port=True,
@@ -237,7 +237,7 @@ def load_settings(
         "hermes_model",
     )
     tts_uri = _validate_uri(
-        _pick("tts", "uri", "TTS_URI", "tcp://172.16.0.50:10200"),
+        _pick("tts", "uri", "TTS_URI", "tcp://127.0.0.1:10200"),
         "tts_uri",
         allowed_schemes=frozenset({"tcp"}),
         require_port=True,

@@ -83,7 +83,7 @@ def test_cli_loads_toml_and_env_precedence(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     cfg.write_text(
         '[satellite]\nhost = "192.0.2.99"\nport = 6055\n'
-        '[hermes]\nbase_url = "http://172.16.0.50:8642/v1"\nmodel = "custom-model"\n'
+        '[hermes]\nbase_url = "http://192.0.2.20:8642/v1"\nmodel = "custom-model"\n'
         '[service]\noutput_sample_rate = 22050\n',
         encoding="utf-8",
     )
@@ -100,7 +100,7 @@ def test_cli_loads_toml_and_env_precedence(tmp_path: Path) -> None:
     assert len(seen) == 1
     assert seen[0].satellite_host == "192.0.2.99"
     assert seen[0].satellite_port == 6060  # env overrides TOML
-    assert seen[0].hermes_base_url == "http://172.16.0.50:8642/v1"
+    assert seen[0].hermes_base_url == "http://192.0.2.20:8642/v1"
     assert seen[0].hermes_model == "custom-model"
     assert seen[0].output_sample_rate == 22050
 

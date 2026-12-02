@@ -24,11 +24,11 @@ def test_defaults_with_required_env() -> None:
     assert settings.satellite_port == 6053
     assert settings.satellite_noise_psk is None
     assert settings.satellite_password is None
-    assert settings.stt_uri == "tcp://172.16.0.50:10300"
+    assert settings.stt_uri == "tcp://127.0.0.1:10300"
     assert settings.hermes_base_url == "http://127.0.0.1:8642/v1"
     assert settings.hermes_model == "hermes-agent"
     assert settings.hermes_api_key == "super-secret-api-key-123"
-    assert settings.tts_uri == "tcp://172.16.0.50:10200"
+    assert settings.tts_uri == "tcp://127.0.0.1:10200"
     assert settings.tts_voice == "el_GR-rapunzelina-medium"
     assert settings.request_timeout == 60.0
     assert settings.max_capture_seconds == 30.0
