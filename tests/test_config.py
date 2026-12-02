@@ -46,6 +46,15 @@ def test_settings_is_frozen() -> None:
         settings.satellite_port = 6054  # type: ignore[misc]
 
 
+def test_hermes_session_id_parsed_and_validated() -> None:
+    env = {**_base_env(), "HERMES_CHAT_SESSION_ID": "voice.main-1"}
+    assert load_settings(environ=env).hermes_session_id == "voice.main-1"
+    assert load_settings(environ=_base_env()).hermes_session_id is None
+    for bad in ("bad id", "x" * 129, "συνεδρια"):
+        with pytest.raises(ConfigError):
+            load_settings(environ={**_base_env(), "HERMES_CHAT_SESSION_ID": bad})
+
+
 def test_env_overrides_toml(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     cfg.write_text(

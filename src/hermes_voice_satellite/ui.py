@@ -9,6 +9,7 @@ import os
 import threading
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +23,14 @@ from .config import (
     SUPPORTED_SAMPLE_RATES,
     ConfigError,
     default_non_secret_values,
+    load_settings,
     load_toml_values,
     read_secret_status,
     validate_env_secrets,
     write_env_secrets,
     write_settings_toml,
 )
+from .services import HermesChat, ServiceError
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 
 DEFAULT_UI_HOST = "127.0.0.1"
@@ -114,11 +117,52 @@ def parse_session_turns(log_lines: Sequence[str]) -> list[dict[str, str]]:
         if not isinstance(text, str) or not text.strip():
             continue
         event = payload.get("event")
-        if event == "stt_transcript":
+        if event in ("stt_transcript", "ui_prompt"):
             turns.append({"role": "user", "text": text.strip()})
-        elif event == "hermes_response":
+        elif event in ("hermes_response", "ui_response"):
             turns.append({"role": "assistant", "text": text.strip()})
     return turns
+
+
+def read_env_values(path: Path) -> dict[str, str]:
+    """Read KEY=VALUE pairs from an env file without logging any value."""
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, raw = stripped.partition("=")
+        key = key.strip()
+        if not key:
+            continue
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def append_session_log(log_path: Path | None, event: str, text: str) -> None:
+    """Append one structured session line (prompt/response) to the shared log."""
+    if log_path is None:
+        return
+    entry = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "level": "INFO",
+        "logger": "hermes_voice_satellite.ui",
+        "event": event,
+        "text": text,
+    }
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    try:
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+    except OSError:
+        logging.getLogger(LOGGER_NAME).warning("session log append failed")
 
 
 def resolve_service_state(
@@ -317,6 +361,31 @@ def create_app(
             )
 
         return RedirectResponse(url="/?saved=1", status_code=303, headers=_NO_STORE_HEADERS)
+
+    @app.post("/session/send")
+    async def session_send(text: str = Form("")) -> Response:
+        message = text.strip()
+        if not message:
+            return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+        environ = dict(os.environ)
+        environ.update(read_env_values(env_file))
+        try:
+            settings = load_settings(str(config_file), environ=environ)
+        except ConfigError as exc:
+            append_session_log(resolved_log_path, "ui_error", f"Config error: {exc}")
+            return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+
+        append_session_log(resolved_log_path, "ui_prompt", message)
+        chat = HermesChat(settings)
+        try:
+            reply = await chat.complete(message)
+        except ServiceError as exc:
+            append_session_log(resolved_log_path, "ui_error", f"Hermes error: {exc}")
+            return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+        finally:
+            await chat.aclose()
+        append_session_log(resolved_log_path, "ui_response", reply)
+        return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.get("/status", response_class=HTMLResponse)
     async def status_page(

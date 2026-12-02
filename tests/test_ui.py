@@ -67,6 +67,7 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
         'name="stt_language"',
         'name="tts_uri"',
         'name="tts_voice"',
+        'name="tts_model"',
         'name="tts_length_scale"',
         'name="hermes_base_url"',
         'name="hermes_model"',
@@ -76,6 +77,7 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
         'name="log_level"',
         'name="api_server_key"',
         'name="satellite_noise_psk"',
+        'name="litellm_api_key"',
     ):
         assert field_name in html
     assert "restart" not in html.lower()
@@ -380,3 +382,50 @@ def test_ui_cli_defaults_to_loopback_host() -> None:
     )
     assert code_override == 0
     assert seen == [("127.0.0.1", 9090)]
+
+
+async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monkeypatch) -> None:
+    from hermes_voice_satellite import ui as ui_module
+
+    cfg_path = tmp_path / "satellite.toml"
+    env_path = tmp_path / ".env"
+    log_path = tmp_path / "satellite.log"
+    write_settings_toml(
+        cfg_path,
+        {"satellite": {"host": "192.0.2.1"}, "hermes": {"session_id": "voice-satellite"}},
+    )
+    env_path.write_text("API_SERVER_KEY=test-api-key\n", encoding="utf-8")
+    log_path.write_text("", encoding="utf-8")
+
+    calls: dict[str, Any] = {}
+
+    class FakeChat:
+        def __init__(self, settings) -> None:
+            calls["session_id"] = settings.hermes_session_id
+
+        async def complete(self, text: str) -> str:
+            calls["text"] = text
+            return "Η απάντηση"
+
+        async def aclose(self) -> None:
+            calls["closed"] = True
+
+    monkeypatch.setattr(ui_module, "HermesChat", FakeChat)
+
+    app = create_app(config_path=cfg_path, env_path=env_path, log_path=log_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        follow_redirects=False,
+    ) as client:
+        resp = await client.post("/session/send", data={"text": "γεια σου"})
+        blank = await client.post("/session/send", data={"text": "  "})
+
+    assert resp.status_code == 303
+    assert blank.status_code == 303
+    assert calls == {"session_id": "voice-satellite", "text": "γεια σου", "closed": True}
+    turns = parse_session_turns(log_path.read_text(encoding="utf-8").splitlines())
+    assert turns == [
+        {"role": "user", "text": "γεια σου"},
+        {"role": "assistant", "text": "Η απάντηση"},
+    ]

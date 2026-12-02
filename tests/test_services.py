@@ -600,12 +600,31 @@ async def test_hermes_chat_url_auth_model_greek_and_caller_owned_client(
     assert req.method == "POST"
     assert str(req.url) == expected_url
     assert req.headers["authorization"] == f"Bearer {SECRET_API_KEY}"
+    assert "x-hermes-session-id" not in req.headers
     body = json.loads(req.content.decode("utf-8"))
     assert body == {
         "model": "custom-hermes",
         "messages": [{"role": "user", "content": greek_prompt}],
         "stream": False,
     }
+
+
+async def test_hermes_chat_sends_session_header_when_configured() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        chat = HermesChat(
+            _make_settings(hermes_session_id="voice-satellite"),
+            http_client=http_client,
+        )
+        assert await chat.complete("γεια") == "ok"
+        await chat.aclose()
+
+    assert captured[0].headers["x-hermes-session-id"] == "voice-satellite"
 
 
 async def test_hermes_chat_owned_client_closed_by_aclose() -> None:

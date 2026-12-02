@@ -229,6 +229,9 @@ class HermesChat:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        if self._settings.hermes_session_id:
+            # Continue the same Hermes session across turns (and across the UI).
+            headers["X-Hermes-Session-Id"] = self._settings.hermes_session_id
         payload = {
             "model": self._settings.hermes_model,
             "messages": [{"role": "user", "content": prompt}],

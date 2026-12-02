@@ -24,7 +24,7 @@ _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$"
 _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
     "stt": frozenset({"uri", "model", "language"}),
-    "hermes": frozenset({"base_url", "model"}),
+    "hermes": frozenset({"base_url", "model", "session_id"}),
     "tts": frozenset({"uri", "voice", "model", "length_scale"}),
     "service": frozenset(
         {
@@ -65,6 +65,7 @@ class Settings:
     stt_language: str = "el"
     hermes_base_url: str = "http://127.0.0.1:8642/v1"
     hermes_model: str = "hermes-agent"
+    hermes_session_id: str | None = None
     tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
     tts_model: str = "tts-1"
@@ -274,6 +275,15 @@ def _build_settings(
         _pick("hermes", "model", "HERMES_MODEL", "hermes-agent"),
         "hermes_model",
     )
+    raw_session_id = _pick("hermes", "session_id", "HERMES_CHAT_SESSION_ID", "")
+    hermes_session_id: str | None = None
+    if isinstance(raw_session_id, str) and raw_session_id.strip():
+        session_candidate = raw_session_id.strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", session_candidate):
+            raise ConfigError(
+                "hermes_session_id must be 1-128 chars of letters, digits, '.', '_' or '-'"
+            )
+        hermes_session_id = session_candidate
     tts_uri = _validate_uri(
         _pick("tts", "uri", "TTS_URI", "tcp://127.0.0.1:10200"),
         "tts_uri",
@@ -348,6 +358,7 @@ def _build_settings(
         stt_language=stt_language,
         hermes_base_url=hermes_base_url,
         hermes_model=hermes_model,
+        hermes_session_id=hermes_session_id,
         hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
@@ -391,6 +402,7 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
         "hermes": {
             "base_url": defaults.hermes_base_url,
             "model": defaults.hermes_model,
+            "session_id": defaults.hermes_session_id or "",
         },
         "tts": {
             "uri": defaults.tts_uri,
@@ -443,6 +455,7 @@ def serialize_settings_toml(settings: Settings) -> str:
         "[hermes]",
         f"base_url = {json.dumps(settings.hermes_base_url, ensure_ascii=False)}",
         f"model = {json.dumps(settings.hermes_model, ensure_ascii=False)}",
+        f"session_id = {json.dumps(settings.hermes_session_id or '', ensure_ascii=False)}",
         "",
         "[tts]",
         f"uri = {json.dumps(settings.tts_uri, ensure_ascii=False)}",

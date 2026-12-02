@@ -16,6 +16,14 @@
 
   <section class="card">
     <h2>Session (prompt / response)</h2>
+    <form method="post" action="/session/send" class="session-form">
+      <input name="text" type="text" placeholder="Γράψε στο ίδιο Hermes session..." required>
+      <button type="submit">Send</button>
+    </form>
+    <p class="hint">
+      The message goes to the same Hermes session the satellite talks to
+      (X-Hermes-Session-Id), so voice and typed turns share one conversation.
+    </p>
     {% if session_turns %}
       <div class="chat">
         {% for turn in session_turns %}
