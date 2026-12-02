@@ -33,6 +33,7 @@ from hermes_voice_satellite.satellite import (
     LOGGER_NAME,
     PLAYBACK_CHUNK_BYTES,
     PLAYBACK_PACE_MARGIN,
+    PLAYBACK_PREFILL_SECONDS,
     REQUIRED_VOICE_FEATURES,
     SatelliteService,
     SatelliteState,
@@ -188,7 +189,7 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
     harness = _build_autospec_client()
 
     captured_pcms: list[PCM] = []
-    tts_audio = _pcm_bytes(2500, 0.08, rate=16000)  # 2560 bytes -> 3 chunks (1024, 1024, 512)
+    tts_audio = _pcm_bytes(2500, 0.30, rate=16000)  # 9600 bytes -> 10 chunks
     tts_pcm = PCM(audio=tts_audio, rate=16000)
 
     class FakeSTT:
@@ -256,9 +257,13 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
 
     # Verify raw PCM chunks bounded and exact byte fidelity + pacing
     assert all(len(c) <= PLAYBACK_CHUNK_BYTES for c in harness.audio_chunks)
-    assert len(harness.audio_chunks) == 3
+    assert len(harness.audio_chunks) == 10
     assert b"".join(harness.audio_chunks) == tts_audio
-    assert pytest.approx(sum(clock.sleeps), rel=1e-3) == 0.08 * PLAYBACK_PACE_MARGIN
+    # Absolute-schedule pacing: total sleeping equals audio duration minus the
+    # prefilled head start.
+    assert sum(clock.sleeps) == pytest.approx(
+        0.30 - PLAYBACK_PREFILL_SECONDS, abs=1e-6
+    )
 
     stop_event.set()
     await run_task
@@ -1031,12 +1036,14 @@ async def test_abort_during_playing_stops_audio_and_allows_next_turn() -> None:
     await harness.handle_stop(False)
     await first_sleep_started.wait()
     assert service.state is SatelliteState.PLAYING
-    assert len(harness.audio_chunks) == 1
+    # The prefilled head start is sent before the first paced sleep blocks.
+    prefilled = len(harness.audio_chunks)
+    assert 1 < prefilled < 7
 
     await harness.handle_stop(True)
     assert playback_cancelled.is_set()
     assert service.state is SatelliteState.IDLE
-    assert len(harness.audio_chunks) == 1
+    assert len(harness.audio_chunks) == prefilled
     assert VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_END not in [
         e for e, _ in harness.events
     ]

@@ -1,0 +1,41 @@
+# Local Wyoming STT (faster-whisper) + TTS (piper) for hermes-voice-satellite.
+#
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# Hosts: the service reaches these at tcp://<host>:10300 and tcp://<host>:10200.
+# Set VOICE_HOST to the machine's LAN IP (or use the container network name if
+# the service itself runs in compose).
+services:
+  piper:
+    image: rhasspy/wyoming-piper:latest
+    container_name: piper
+    restart: unless-stopped
+    command: ["--voice", "el_GR-rapunzelina-medium", "--length-scale", "1.15"]
+    ports:
+      - "10200:10200"
+    volumes:
+      - piper-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  whisper:
+    image: local/wyoming-faster-whisper:latest
+    container_name: whisper
+    restart: unless-stopped
+    command: ["--uri", "tcp://0.0.0.0:10300", "--data-dir", "/data", "--download-dir", "/data", "--model", "small", "--language", "el", "--compute-type", "int8", "--stt-library", "faster-whisper"]
+    ports:
+      - "10300:10300"
+    volumes:
+      - whisper-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  piper-data:
+  whisper-data:

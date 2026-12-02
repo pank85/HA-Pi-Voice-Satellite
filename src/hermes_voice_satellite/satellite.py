@@ -46,7 +46,8 @@ DEFAULT_FRAME_SIZE = DEFAULT_SAMPLE_WIDTH * DEFAULT_CHANNELS
 DEFAULT_BYTES_PER_SECOND = DEFAULT_SAMPLE_RATE * DEFAULT_FRAME_SIZE
 VAD_FRAME_BYTES = 640  # 20 ms at 16000 Hz, 16-bit mono
 PLAYBACK_CHUNK_BYTES = 1024  # 32 ms at 16000 Hz, 16-bit mono
-PLAYBACK_PACE_MARGIN = 1.05  # send 5% slower than realtime to avoid overrunning the device buffer
+PLAYBACK_PACE_MARGIN = 1.0  # pace at realtime, on an absolute schedule (no drift)
+PLAYBACK_PREFILL_SECONDS = 0.10  # send this much audio ahead of the schedule to fill the device buffer
 _DISCONNECT_TIMEOUT_SECONDS = 2.0
 
 REQUIRED_VOICE_FEATURES = (
@@ -1193,21 +1194,22 @@ class SatelliteService:
         audio = response_pcm.audio
         bytes_per_second = response_pcm.rate * response_pcm.frame_size
         chunk_count = 0
+        deadline = self._monotonic() - PLAYBACK_PREFILL_SECONDS
 
         for offset in range(0, len(audio), PLAYBACK_CHUNK_BYTES):
             if not self._is_active_turn(gen, turn_id):
                 return
             chunk = audio[offset : offset + PLAYBACK_CHUNK_BYTES]
-            chunk_start = self._monotonic()
             if not self._send_audio_chunk(gen, turn_id, chunk):
                 return
             chunk_count += 1
 
-            chunk_duration = len(chunk) / bytes_per_second
-            elapsed = max(0.0, self._monotonic() - chunk_start)
-            # Slight margin: the satellite speaker buffer is small and an
-            # exactly-realtime pace overruns it on jitter, dropping audio.
-            remaining = chunk_duration * PLAYBACK_PACE_MARGIN - elapsed
+            # Absolute schedule: each chunk is due at its own playback time.
+            # Sleeping against a fixed deadline (instead of per-chunk elapsed
+            # time) keeps the average rate exactly realtime, so the device
+            # buffer neither starves (gaps) nor overflows (dropped audio).
+            deadline += len(chunk) / bytes_per_second * PLAYBACK_PACE_MARGIN
+            remaining = deadline - self._monotonic()
             if remaining > 0.0:
                 await self._sleep(remaining)
 

@@ -44,6 +44,8 @@ Prerequisites:
 
 > **Voice PE owners**: `firmware/` contains a ready custom ESPHome config for the Voice PE plus full build/flash/recovery instructions (`firmware/README.md`). With that firmware, run the service with `OUTPUT_SAMPLE_RATE=48000` to match the speaker chain.
 
+> **Agent-driven install**: `INSTALL.md` is written for a Hermes agent to execute step by step (checks, STT/TTS containers, verification, common failures). `deploy/docker-compose.yml` brings up local faster-whisper STT and piper TTS.
+
 ## Architecture
 
 One Python 3.11+ `asyncio` process owns one ESPHome native API connection (`aioesphomeapi`) and serializes one active voice turn at a time:
