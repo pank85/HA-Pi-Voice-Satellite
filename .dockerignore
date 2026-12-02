@@ -1,0 +1,17 @@
+.git
+.gitignore
+.venv
+.pytest_cache
+.orchestration
+.ai
+firmware
+tests
+scripts
+skill
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.env
+satellite.toml
+*.wav

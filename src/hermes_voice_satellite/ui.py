@@ -1,0 +1,446 @@
+"""Small FastAPI web UI for configuring Hermes Voice Satellite and inspecting status."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import threading
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, Form, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+
+from . import __version__
+from .config import (
+    SUPPORTED_SAMPLE_RATES,
+    ConfigError,
+    default_non_secret_values,
+    load_toml_values,
+    read_secret_status,
+    validate_env_secrets,
+    write_env_secrets,
+    write_settings_toml,
+)
+from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
+
+DEFAULT_UI_HOST = "127.0.0.1"
+DEFAULT_UI_PORT = 8080
+DEFAULT_LOG_LINES = 50
+MAX_LOG_LINES = 500
+LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+_NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+
+class LogRingHandler(logging.Handler):
+    """Thread-safe bounded in-memory log buffer for UI status inspection."""
+
+    def __init__(self, maxlen: int = MAX_LOG_LINES) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+        self._lines: deque[str] = deque(maxlen=maxlen)
+        self.setFormatter(JsonLogFormatter())
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            formatted = self.format(record)
+        except Exception:
+            return
+        with self._lock:
+            self._lines.append(formatted)
+
+    def tail(self, limit: int) -> list[str]:
+        clamped = _clamp_line_limit(limit)
+        with self._lock:
+            if clamped >= len(self._lines):
+                return list(self._lines)
+            return list(self._lines)[-clamped:]
+
+
+def _clamp_line_limit(limit: int) -> int:
+    return max(1, min(int(limit), MAX_LOG_LINES))
+
+
+def _parse_satellite_state(raw: Any) -> SatelliteState | None:
+    if isinstance(raw, SatelliteState):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    normalized = raw.strip().lower()
+    for member in SatelliteState:
+        if member.value == normalized:
+            return member
+    return None
+
+
+def read_last_log_lines(
+    log_path: Path | None,
+    limit: int = DEFAULT_LOG_LINES,
+    *,
+    fallback_lines: Sequence[str] = (),
+) -> list[str]:
+    """Read up to the last `limit` lines from `log_path`, or fall back to in-memory lines."""
+    clamped = _clamp_line_limit(limit)
+    if log_path is not None and log_path.is_file():
+        try:
+            with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+                return [line.rstrip("\r\n") for line in deque(handle, maxlen=clamped)]
+        except OSError:
+            return []
+    return list(fallback_lines)[-clamped:]
+
+
+def resolve_service_state(
+    *,
+    state_provider: Callable[[], SatelliteState] | None = None,
+    status_path: Path | None = None,
+    log_lines: Sequence[str] = (),
+) -> tuple[SatelliteState, str]:
+    """Resolve current SatelliteState from a live provider, status file, logs, or default."""
+    if state_provider is not None:
+        provided = _parse_satellite_state(state_provider())
+        if provided is not None:
+            return provided, "live"
+
+    if status_path is not None and status_path.is_file():
+        try:
+            payload = json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, Mapping):
+            parsed = _parse_satellite_state(payload.get("state"))
+            if parsed is not None:
+                return parsed, "status_file"
+
+    for line in reversed(log_lines):
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            payload = json.loads(stripped)
+        except ValueError:
+            continue
+        if isinstance(payload, Mapping):
+            parsed = _parse_satellite_state(payload.get("state"))
+            if parsed is not None:
+                return parsed, "logs"
+
+    return SatelliteState.IDLE, "default"
+
+
+def _load_values_for_view(config_file: Path) -> tuple[dict[str, dict[str, Any]], str | None]:
+    try:
+        return load_toml_values(config_file), None
+    except ConfigError as exc:
+        return default_non_secret_values(), str(exc)
+
+
+_SHARED_RING_HANDLER = LogRingHandler(maxlen=MAX_LOG_LINES)
+
+
+def _ensure_ring_handler() -> LogRingHandler:
+    logger = logging.getLogger(LOGGER_NAME)
+    if _SHARED_RING_HANDLER not in logger.handlers:
+        logger.addHandler(_SHARED_RING_HANDLER)
+    return _SHARED_RING_HANDLER
+
+
+def create_app(
+    *,
+    config_path: str | Path = Path("satellite.toml"),
+    env_path: str | Path = Path(".env"),
+    log_path: str | Path | None = None,
+    status_path: str | Path | None = None,
+    state_provider: Callable[[], SatelliteState] | None = None,
+    log_provider: Callable[[int], list[str]] | None = None,
+    default_log_lines: int = DEFAULT_LOG_LINES,
+) -> FastAPI:
+    """Create the FastAPI web UI application."""
+    config_file = Path(config_path)
+    env_file = Path(env_path)
+    resolved_log_path = Path(log_path) if log_path is not None else None
+    resolved_status_path = Path(status_path) if status_path is not None else None
+    templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    ring_handler = _ensure_ring_handler()
+
+    app = FastAPI(title="Hermes Voice Satellite UI", version=__version__)
+    sample_rates = sorted(SUPPORTED_SAMPLE_RATES)
+    valid_states = [member.value for member in SatelliteState]
+
+    def _get_logs(limit: int) -> list[str]:
+        clamped = _clamp_line_limit(limit)
+        if log_provider is not None:
+            return list(log_provider(clamped))[-clamped:]
+        return read_last_log_lines(
+            resolved_log_path,
+            clamped,
+            fallback_lines=ring_handler.tail(clamped),
+        )
+
+    def _render_settings(
+        request: Request,
+        *,
+        values: Mapping[str, Mapping[str, Any]],
+        saved: bool = False,
+        error: str | None = None,
+        status_code: int = 200,
+    ) -> Response:
+        context = {
+            "active_page": "settings",
+            "values": values,
+            "sample_rates": sample_rates,
+            "log_levels": LOG_LEVEL_CHOICES,
+            "secret_status": read_secret_status(env_file),
+            "config_path": str(config_file),
+            "env_path": str(env_file),
+            "saved": saved,
+            "error": error,
+        }
+        return templates.TemplateResponse(
+            request,
+            "settings.html",
+            context,
+            status_code=status_code,
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.get("/healthz")
+    async def healthz() -> JSONResponse:
+        return JSONResponse({"status": "ok"}, headers=_NO_STORE_HEADERS)
+
+    @app.get("/", response_class=HTMLResponse)
+    async def settings_page(request: Request, saved: bool = False) -> Response:
+        values, error = _load_values_for_view(config_file)
+        return _render_settings(request, values=values, saved=saved, error=error)
+
+    @app.post("/settings")
+    async def save_settings(
+        request: Request,
+        satellite_host: str = Form(""),
+        satellite_port: str = Form("6053"),
+        stt_uri: str = Form(""),
+        stt_model: str = Form(""),
+        stt_language: str = Form(""),
+        tts_uri: str = Form(""),
+        tts_voice: str = Form(""),
+        tts_length_scale: str = Form(""),
+        hermes_base_url: str = Form(""),
+        hermes_model: str = Form(""),
+        output_sample_rate: str = Form(""),
+        silence_seconds: str = Form(""),
+        speech_threshold: str = Form(""),
+        log_level: str = Form(""),
+        api_server_key: str = Form(""),
+        satellite_noise_psk: str = Form(""),
+    ) -> Response:
+        # Preserve non-form service settings (timeouts, reconnect bounds) from existing TOML or defaults.
+        base_values, _ = _load_values_for_view(config_file)
+        candidate: dict[str, dict[str, Any]] = {
+            "satellite": {
+                "host": satellite_host,
+                "port": satellite_port,
+            },
+            "stt": {
+                "uri": stt_uri,
+                "model": stt_model,
+                "language": stt_language,
+            },
+            "hermes": {
+                "base_url": hermes_base_url,
+                "model": hermes_model,
+            },
+            "tts": {
+                "uri": tts_uri,
+                "voice": tts_voice,
+                "length_scale": tts_length_scale,
+            },
+            "service": {
+                **base_values["service"],
+                "output_sample_rate": output_sample_rate,
+                "silence_seconds": silence_seconds,
+                "speech_threshold": speech_threshold,
+                "log_level": log_level,
+            },
+        }
+
+        secret_updates = {
+            "API_SERVER_KEY": api_server_key,
+            "SATELLITE_NOISE_PSK": satellite_noise_psk,
+        }
+
+        try:
+            validate_env_secrets(secret_updates)
+            write_settings_toml(config_file, candidate)
+            write_env_secrets(env_file, secret_updates)
+        except ConfigError as exc:
+            return _render_settings(
+                request,
+                values=candidate,
+                saved=False,
+                error=str(exc),
+                status_code=422,
+            )
+
+        return RedirectResponse(url="/?saved=1", status_code=303, headers=_NO_STORE_HEADERS)
+
+    @app.get("/status", response_class=HTMLResponse)
+    async def status_page(
+        request: Request,
+        lines: int = Query(default=default_log_lines, ge=1, le=MAX_LOG_LINES),
+    ) -> Response:
+        logs = _get_logs(lines)
+        state, state_source = resolve_service_state(
+            state_provider=state_provider,
+            status_path=resolved_status_path,
+            log_lines=logs,
+        )
+        context = {
+            "active_page": "status",
+            "state": state.value,
+            "state_source": state_source,
+            "valid_states": valid_states,
+            "logs": logs,
+            "line_limit": lines,
+        }
+        return templates.TemplateResponse(
+            request,
+            "status.html",
+            context,
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.get("/api/settings")
+    async def api_settings() -> JSONResponse:
+        values, error = _load_values_for_view(config_file)
+        payload: dict[str, Any] = {
+            "settings": values,
+            "secrets": read_secret_status(env_file),
+        }
+        if error is not None:
+            payload["error"] = error
+        return JSONResponse(payload, headers=_NO_STORE_HEADERS)
+
+    @app.get("/api/status")
+    async def api_status(
+        lines: int = Query(default=default_log_lines, ge=1, le=MAX_LOG_LINES),
+    ) -> JSONResponse:
+        logs = _get_logs(lines)
+        state, state_source = resolve_service_state(
+            state_provider=state_provider,
+            status_path=resolved_status_path,
+            log_lines=logs,
+        )
+        return JSONResponse(
+            {
+                "state": state.value,
+                "state_source": state_source,
+                "valid_states": valid_states,
+                "logs": logs,
+            },
+            headers=_NO_STORE_HEADERS,
+        )
+
+    return app
+
+
+def build_parser(environ: Mapping[str, str] | None = None) -> argparse.ArgumentParser:
+    """Build the CLI argument parser for the web UI server."""
+    env = os.environ if environ is None else environ
+    default_port = DEFAULT_UI_PORT
+    raw_port = env.get("UI_PORT")
+    if raw_port is not None and raw_port.strip().isdigit():
+        default_port = int(raw_port.strip())
+
+    parser = argparse.ArgumentParser(
+        prog="hermes-voice-satellite-ui",
+        description="Run the local configuration and status web UI for Hermes Voice Satellite.",
+    )
+    parser.add_argument(
+        "--host",
+        default=env.get("UI_HOST", DEFAULT_UI_HOST),
+        help=f"Bind address (default: {DEFAULT_UI_HOST}).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=default_port,
+        help=f"Bind port (default: {DEFAULT_UI_PORT}).",
+    )
+    parser.add_argument(
+        "--config",
+        default=env.get("CONFIG_PATH", "satellite.toml"),
+        help="Path to non-secret satellite.toml file.",
+    )
+    parser.add_argument(
+        "--env-file",
+        default=env.get("ENV_FILE", ".env"),
+        help="Path to write-only .env secrets file (0600 permissions).",
+    )
+    parser.add_argument(
+        "--log-file",
+        default=env.get("LOG_FILE"),
+        help="Optional path to service log file for the status page.",
+    )
+    parser.add_argument(
+        "--status-file",
+        default=env.get("STATUS_FILE"),
+        help="Optional path to JSON status file containing service state.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    runner: Callable[[FastAPI, str, int], Any] | None = None,
+) -> int:
+    """CLI entrypoint for running the Hermes Voice Satellite web UI."""
+    parser = build_parser(environ=environ)
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        code = exc.code
+        return code if isinstance(code, int) else 1
+
+    app = create_app(
+        config_path=args.config,
+        env_path=args.env_file,
+        log_path=args.log_file,
+        status_path=args.status_file,
+    )
+    if runner is not None:
+        runner(app, args.host, args.port)
+    else:
+        uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+__all__ = [
+    "DEFAULT_LOG_LINES",
+    "DEFAULT_UI_HOST",
+    "DEFAULT_UI_PORT",
+    "LOG_LEVEL_CHOICES",
+    "LogRingHandler",
+    "MAX_LOG_LINES",
+    "build_parser",
+    "create_app",
+    "main",
+    "read_last_log_lines",
+    "resolve_service_state",
+]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

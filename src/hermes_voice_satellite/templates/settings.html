@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+{% block title %}Settings — Hermes Voice Satellite{% endblock %}
+{% block content %}
+  {% if saved %}
+    <div class="alert alert-ok" role="status">
+      Settings saved. Changes take effect the next time the satellite service starts.
+    </div>
+  {% endif %}
+  {% if error %}
+    <div class="alert alert-err" role="alert">
+      Configuration error: {{ error }}
+    </div>
+  {% endif %}
+
+  <form method="post" action="/settings" autocomplete="off">
+    <section class="card">
+      <h2>Satellite</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="satellite_host">Satellite host</label>
+          <input id="satellite_host" name="satellite_host" type="text" required
+                 placeholder="192.0.2.10" value="{{ values.satellite.host }}">
+        </div>
+        <div class="field">
+          <label for="satellite_port">Satellite port</label>
+          <input id="satellite_port" name="satellite_port" type="number" min="1" max="65535" required
+                 value="{{ values.satellite.port }}">
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Speech-to-Text (Wyoming Whisper)</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="stt_uri">STT URI</label>
+          <input id="stt_uri" name="stt_uri" type="text" required
+                 placeholder="tcp://127.0.0.1:10300" value="{{ values.stt.uri }}">
+        </div>
+        <div class="field">
+          <label for="stt_model">Whisper model</label>
+          <input id="stt_model" name="stt_model" type="text" list="whisper-models" required
+                 value="{{ values.stt.model }}">
+          <datalist id="whisper-models">
+            <option value="tiny">
+            <option value="base">
+            <option value="small">
+            <option value="medium">
+            <option value="large-v3">
+          </datalist>
+        </div>
+        <div class="field">
+          <label for="stt_language">Whisper language</label>
+          <input id="stt_language" name="stt_language" type="text" required
+                 placeholder="el" value="{{ values.stt.language }}">
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Text-to-Speech (Wyoming Piper)</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="tts_uri">TTS URI</label>
+          <input id="tts_uri" name="tts_uri" type="text" required
+                 placeholder="tcp://127.0.0.1:10200" value="{{ values.tts.uri }}">
+        </div>
+        <div class="field">
+          <label for="tts_voice">Piper voice</label>
+          <input id="tts_voice" name="tts_voice" type="text" required
+                 value="{{ values.tts.voice }}">
+        </div>
+        <div class="field">
+          <label for="tts_length_scale">Piper length scale</label>
+          <input id="tts_length_scale" name="tts_length_scale" type="number" step="0.05" min="0.1" required
+                 value="{{ values.tts.length_scale }}">
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Hermes API</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="hermes_base_url">Hermes base URL</label>
+          <input id="hermes_base_url" name="hermes_base_url" type="text" required
+                 placeholder="http://127.0.0.1:8642/v1" value="{{ values.hermes.base_url }}">
+        </div>
+        <div class="field">
+          <label for="hermes_model">Hermes model</label>
+          <input id="hermes_model" name="hermes_model" type="text" required
+                 value="{{ values.hermes.model }}">
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Audio, VAD &amp; Logging</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="output_sample_rate">Output sample rate (Hz)</label>
+          <select id="output_sample_rate" name="output_sample_rate">
+            {% for rate in sample_rates %}
+              <option value="{{ rate }}" {% if values.service.output_sample_rate|string == rate|string %}selected{% endif %}>{{ rate }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="silence_seconds">Silence seconds</label>
+          <input id="silence_seconds" name="silence_seconds" type="number" step="0.1" min="0.1" required
+                 value="{{ values.service.silence_seconds }}">
+        </div>
+        <div class="field">
+          <label for="speech_threshold">Speech threshold (RMS 1–32767)</label>
+          <input id="speech_threshold" name="speech_threshold" type="number" min="1" max="32767" required
+                 value="{{ values.service.speech_threshold }}">
+        </div>
+        <div class="field">
+          <label for="log_level">Log level</label>
+          <select id="log_level" name="log_level">
+            {% for level in log_levels %}
+              <option value="{{ level }}" {% if values.service.log_level|upper == level %}selected{% endif %}>{{ level }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Secrets (write-only, stored in .env with mode 0600)</h2>
+      <p class="hint">
+        Current secret values are never displayed. Leave a field blank to keep its existing value.
+      </p>
+      <div class="grid">
+        <div class="field">
+          <label for="api_server_key">
+            API_SERVER_KEY
+            {% if secret_status.API_SERVER_KEY %}
+              <span class="badge badge-ok">configured</span>
+            {% else %}
+              <span class="badge badge-muted">not set</span>
+            {% endif %}
+          </label>
+          <input id="api_server_key" name="api_server_key" type="password" value=""
+                 autocomplete="new-password" placeholder="Enter new key to update">
+        </div>
+        <div class="field">
+          <label for="satellite_noise_psk">
+            SATELLITE_NOISE_PSK
+            {% if secret_status.SATELLITE_NOISE_PSK %}
+              <span class="badge badge-ok">configured</span>
+            {% else %}
+              <span class="badge badge-muted">not set</span>
+            {% endif %}
+          </label>
+          <input id="satellite_noise_psk" name="satellite_noise_psk" type="password" value=""
+                 autocomplete="new-password" placeholder="Enter new PSK to update">
+        </div>
+      </div>
+    </section>
+
+    <div class="actions">
+      <span class="hint">
+        Non-secret settings write to <code>{{ config_path }}</code>; secrets write to <code>{{ env_path }}</code>.
+      </span>
+      <button type="submit">Save settings</button>
+    </div>
+  </form>
+{% endblock %}

@@ -1,9 +1,12 @@
-"""Application configuration loading and validation."""
+"""Application configuration loading, validation, and persistence."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
+import re
+import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -13,12 +16,16 @@ from urllib.parse import urlparse
 
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK")
+_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD"})
+_PLAIN_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:+=-]+$")
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
 _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
-    "stt": frozenset({"uri"}),
+    "stt": frozenset({"uri", "model", "language"}),
     "hermes": frozenset({"base_url", "model"}),
-    "tts": frozenset({"uri", "voice"}),
+    "tts": frozenset({"uri", "voice", "length_scale"}),
     "service": frozenset(
         {
             "request_timeout",
@@ -54,10 +61,13 @@ class Settings:
     satellite_noise_psk: str | None = field(default=None, repr=False)
     satellite_password: str | None = field(default=None, repr=False)
     stt_uri: str = "tcp://127.0.0.1:10300"
+    stt_model: str = "small"
+    stt_language: str = "el"
     hermes_base_url: str = "http://127.0.0.1:8642/v1"
     hermes_model: str = "hermes-agent"
     tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
+    tts_length_scale: float = 1.15
     request_timeout: float = 60.0
     max_capture_seconds: float = 30.0
     silence_seconds: float = 0.8
@@ -146,27 +156,15 @@ def _validate_uri(value: Any, name: str, *, allowed_schemes: frozenset[str], req
     return uri
 
 
-def _load_toml(config_path: str | None) -> dict[str, dict[str, Any]]:
-    if config_path is None:
-        return {}
-    path = Path(config_path)
-    try:
-        raw_bytes = path.read_bytes()
-    except OSError as exc:
-        raise ConfigError(f"Unable to read config file: {config_path}") from exc
-    try:
-        data = tomllib.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise ConfigError(f"Invalid TOML in config file: {config_path}") from exc
-
-    if not isinstance(data, dict):
+def _validate_toml_table(data: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(data, Mapping):
         raise ConfigError("TOML root must be a table")
 
     validated: dict[str, dict[str, Any]] = {}
     for section, table in data.items():
         if section not in _TOML_SECTIONS:
             raise ConfigError(f"Unknown TOML section: {section}")
-        if not isinstance(table, dict):
+        if not isinstance(table, Mapping):
             raise ConfigError(f"TOML section [{section}] must be a table")
         allowed_keys = _TOML_SECTIONS[section]
         section_values: dict[str, Any] = {}
@@ -183,14 +181,28 @@ def _load_toml(config_path: str | None) -> dict[str, dict[str, Any]]:
     return validated
 
 
-def load_settings(
-    config_path: str | None = None,
-    environ: Mapping[str, str] | None = None,
-) -> Settings:
-    """Load and validate settings from defaults, optional TOML file, and environment."""
-    env = os.environ if environ is None else environ
-    toml_data = _load_toml(config_path)
+def _load_toml(config_path: str | None) -> dict[str, dict[str, Any]]:
+    if config_path is None:
+        return {}
+    path = Path(config_path)
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        raise ConfigError(f"Unable to read config file: {config_path}") from exc
+    try:
+        data = tomllib.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"Invalid TOML in config file: {config_path}") from exc
 
+    return _validate_toml_table(data)
+
+
+def _build_settings(
+    toml_data: Mapping[str, Mapping[str, Any]],
+    env: Mapping[str, str],
+    *,
+    require_api_key: bool = True,
+) -> Settings:
     def _pick(section: str, key: str, env_name: str, default: Any = None) -> Any:
         if env_name in env:
             return env[env_name]
@@ -204,9 +216,12 @@ def load_settings(
     satellite_host = _parse_non_empty_str(raw_host, "satellite_host")
 
     raw_api_key = env.get("API_SERVER_KEY")
-    if raw_api_key is None or not raw_api_key.strip():
-        raise ConfigError("API_SERVER_KEY environment variable is required")
-    hermes_api_key = raw_api_key.strip()
+    if require_api_key:
+        if raw_api_key is None or not raw_api_key.strip():
+            raise ConfigError("API_SERVER_KEY environment variable is required")
+        hermes_api_key = raw_api_key.strip()
+    else:
+        hermes_api_key = raw_api_key.strip() if raw_api_key and raw_api_key.strip() else ""
 
     raw_psk = env.get("SATELLITE_NOISE_PSK")
     satellite_noise_psk = raw_psk.strip() if raw_psk and raw_psk.strip() else None
@@ -225,6 +240,14 @@ def load_settings(
         "stt_uri",
         allowed_schemes=frozenset({"tcp"}),
         require_port=True,
+    )
+    stt_model = _parse_non_empty_str(
+        _pick("stt", "model", "STT_MODEL", "small"),
+        "stt_model",
+    )
+    stt_language = _parse_non_empty_str(
+        _pick("stt", "language", "STT_LANGUAGE", "el"),
+        "stt_language",
     )
     hermes_base_url = _validate_uri(
         _pick("hermes", "base_url", "HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
@@ -245,6 +268,10 @@ def load_settings(
     tts_voice = _parse_non_empty_str(
         _pick("tts", "voice", "TTS_VOICE", "el_GR-rapunzelina-medium"),
         "tts_voice",
+    )
+    tts_length_scale = _parse_positive_float(
+        _pick("tts", "length_scale", "TTS_LENGTH_SCALE", 1.15),
+        "tts_length_scale",
     )
     request_timeout = _parse_positive_float(
         _pick("service", "request_timeout", "REQUEST_TIMEOUT", 60.0),
@@ -297,11 +324,14 @@ def load_settings(
         satellite_noise_psk=satellite_noise_psk,
         satellite_password=satellite_password,
         stt_uri=stt_uri,
+        stt_model=stt_model,
+        stt_language=stt_language,
         hermes_base_url=hermes_base_url,
         hermes_model=hermes_model,
         hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
+        tts_length_scale=tts_length_scale,
         request_timeout=request_timeout,
         max_capture_seconds=max_capture_seconds,
         silence_seconds=silence_seconds,
@@ -311,3 +341,238 @@ def load_settings(
         reconnect_max=reconnect_max,
         log_level=log_level,
     )
+
+
+def load_settings(
+    config_path: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Settings:
+    """Load and validate settings from defaults, optional TOML file, and environment."""
+    env = os.environ if environ is None else environ
+    toml_data = _load_toml(config_path)
+    return _build_settings(toml_data, env, require_api_key=True)
+
+
+def default_non_secret_values() -> dict[str, dict[str, Any]]:
+    """Return default non-secret TOML section values derived from Settings."""
+    defaults = Settings(satellite_host="placeholder", hermes_api_key="")
+    return {
+        "satellite": {
+            "host": "",
+            "port": defaults.satellite_port,
+        },
+        "stt": {
+            "uri": defaults.stt_uri,
+            "model": defaults.stt_model,
+            "language": defaults.stt_language,
+        },
+        "hermes": {
+            "base_url": defaults.hermes_base_url,
+            "model": defaults.hermes_model,
+        },
+        "tts": {
+            "uri": defaults.tts_uri,
+            "voice": defaults.tts_voice,
+            "length_scale": defaults.tts_length_scale,
+        },
+        "service": {
+            "request_timeout": defaults.request_timeout,
+            "max_capture_seconds": defaults.max_capture_seconds,
+            "silence_seconds": defaults.silence_seconds,
+            "speech_threshold": defaults.speech_threshold,
+            "output_sample_rate": defaults.output_sample_rate,
+            "reconnect_initial": defaults.reconnect_initial,
+            "reconnect_max": defaults.reconnect_max,
+            "log_level": defaults.log_level,
+        },
+    }
+
+
+def load_toml_values(config_path: str | Path | None) -> dict[str, dict[str, Any]]:
+    """Load non-secret settings from TOML (if present), overlaid onto Settings defaults."""
+    merged = default_non_secret_values()
+    if config_path is None:
+        return merged
+    path = Path(config_path)
+    if not path.exists():
+        return merged
+    toml_data = _load_toml(str(path))
+    for section, table in toml_data.items():
+        merged[section].update(table)
+    return merged
+
+
+def serialize_settings_toml(settings: Settings) -> str:
+    """Serialize non-secret Settings fields into a canonical TOML string."""
+    lines = [
+        "# Managed by hermes-voice-satellite (non-secret settings only).",
+        "# Secrets (API_SERVER_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) belong in .env.",
+        "",
+        "[satellite]",
+        f"host = {json.dumps(settings.satellite_host, ensure_ascii=False)}",
+        f"port = {settings.satellite_port}",
+        "",
+        "[stt]",
+        f"uri = {json.dumps(settings.stt_uri, ensure_ascii=False)}",
+        f"model = {json.dumps(settings.stt_model, ensure_ascii=False)}",
+        f"language = {json.dumps(settings.stt_language, ensure_ascii=False)}",
+        "",
+        "[hermes]",
+        f"base_url = {json.dumps(settings.hermes_base_url, ensure_ascii=False)}",
+        f"model = {json.dumps(settings.hermes_model, ensure_ascii=False)}",
+        "",
+        "[tts]",
+        f"uri = {json.dumps(settings.tts_uri, ensure_ascii=False)}",
+        f"voice = {json.dumps(settings.tts_voice, ensure_ascii=False)}",
+        f"length_scale = {settings.tts_length_scale}",
+        "",
+        "[service]",
+        f"request_timeout = {settings.request_timeout}",
+        f"max_capture_seconds = {settings.max_capture_seconds}",
+        f"silence_seconds = {settings.silence_seconds}",
+        f"speech_threshold = {settings.speech_threshold}",
+        f"output_sample_rate = {settings.output_sample_rate}",
+        f"reconnect_initial = {settings.reconnect_initial}",
+        f"reconnect_max = {settings.reconnect_max}",
+        f"log_level = {json.dumps(settings.log_level, ensure_ascii=False)}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_settings_toml(
+    config_path: str | Path,
+    toml_data: Mapping[str, Mapping[str, Any]],
+) -> Settings:
+    """Validate non-secret settings against Settings schema and atomically write TOML."""
+    validated_table = _validate_toml_table(toml_data)
+    settings = _build_settings(validated_table, {}, require_api_key=False)
+    rendered = serialize_settings_toml(settings)
+
+    target = Path(config_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".satellite-", suffix=".toml.tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return settings
+
+
+def _unquote_env_value(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        inner = value[1:-1]
+        if value[0] == '"':
+            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner
+    return value
+
+
+def _format_env_value(value: str) -> str:
+    if _PLAIN_ENV_VALUE_RE.match(value):
+        return value
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    return f'"{escaped}"'
+
+
+def read_secret_status(env_path: str | Path) -> dict[str, bool]:
+    """Return whether each secret key is set in env_path without exposing values."""
+    status: dict[str, bool] = {key: False for key in SECRET_ENV_KEYS}
+    path = Path(env_path)
+    if not path.exists():
+        return status
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return status
+
+    for line in content.splitlines():
+        match = _ENV_LINE_RE.match(line)
+        if not match:
+            continue
+        key, raw_value = match.group(1), match.group(2)
+        if key in status:
+            status[key] = bool(_unquote_env_value(raw_value).strip())
+    return status
+
+
+def validate_env_secrets(secrets: Mapping[str, str]) -> dict[str, str]:
+    """Validate write-only secret updates and return non-empty cleaned values."""
+    cleaned: dict[str, str] = {}
+    for key, raw_value in secrets.items():
+        if key not in _ALLOWED_SECRET_ENV_KEYS:
+            raise ConfigError(f"Unsupported secret key: {key}")
+        if not isinstance(raw_value, str):
+            raise ConfigError(f"{key} must be a string")
+        if any(ch in raw_value for ch in ("\n", "\r", "\x00")):
+            raise ConfigError(f"{key} contains invalid control characters")
+        stripped = raw_value.strip()
+        if stripped:
+            cleaned[key] = stripped
+    return cleaned
+
+
+def write_env_secrets(env_path: str | Path, secrets: Mapping[str, str]) -> None:
+    """Update write-only secret keys in env_path atomically with 0600 permissions."""
+    cleaned = validate_env_secrets(secrets)
+    if not cleaned:
+        return
+
+    target = Path(env_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    existing_lines: list[str] = []
+    if target.exists():
+        try:
+            existing_lines = target.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            raise ConfigError(f"Unable to read environment file: {target}") from exc
+
+    updated_lines: list[str] = []
+    written_keys: set[str] = set()
+    for line in existing_lines:
+        match = _ENV_LINE_RE.match(line)
+        if match and match.group(1) in cleaned:
+            key = match.group(1)
+            if key not in written_keys:
+                updated_lines.append(f"{key}={_format_env_value(cleaned[key])}")
+                written_keys.add(key)
+            continue
+        updated_lines.append(line)
+
+    for key, value in cleaned.items():
+        if key not in written_keys:
+            updated_lines.append(f"{key}={_format_env_value(value)}")
+
+    payload = "\n".join(updated_lines) + "\n"
+
+    tmp_path = target.parent / f".env.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+        os.chmod(target, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise

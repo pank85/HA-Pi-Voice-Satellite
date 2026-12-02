@@ -32,7 +32,7 @@ Collect from the user (ask, do not assume):
     cd hermes-voice-satellite
     python3 -m venv .venv
     .venv/bin/pip install -e ".[test]"
-    .venv/bin/python -m pytest -q      # expect: 156 passed
+    .venv/bin/python -m pytest -q      # expect: 175 passed
 
 If tests fail, stop and report the failure. Do not continue.
 
@@ -49,10 +49,11 @@ it into your skills directory so future sessions load it automatically:
 `skills_list` / a new session: `hermes-voice-satellite` must appear under
 `devops`. If an older copy exists, replace it, do not merge by hand.
 
-## 3. Start STT and TTS
+## 3. Start STT, TTS, and (optional) Web UI
 
-If the user already runs Wyoming whisper/piper, skip this. Otherwise use
-`deploy/docker-compose.yml` (ships whisper + piper + the service):
+If the user already runs Wyoming whisper/piper, skip those services. Otherwise
+use `deploy/docker-compose.yml` (ships `whisper`, `piper`, and `ui`, all
+published strictly on `127.0.0.1`):
 
     docker compose -f deploy/docker-compose.yml up -d whisper piper
     docker logs --tail 5 whisper    # expect a final "Ready"
@@ -62,6 +63,11 @@ The faster-whisper image is local (`local/wyoming-faster-whisper`); build it
 from `deploy/faster-whisper/Dockerfile` if it is missing:
 
     docker build -t local/wyoming-faster-whisper deploy/faster-whisper
+
+To also start the configuration web UI in Compose (mounted read-write on the
+shared `config` volume at `/config`, reachable at `http://127.0.0.1:8080`):
+
+    docker compose -f deploy/docker-compose.yml up -d ui
 
 ## 4. Verify the satellite firmware
 
@@ -75,8 +81,27 @@ not try to work around it.
 
 ## 5. Configure
 
-    cp .env.example .env            # fill values in, never commit .env
+Settings live in two files:
+
+- **Non-secret settings**: `satellite.toml` (or `/config/satellite.toml` when
+  using the shared Docker Compose `config` volume).
+- **Secrets**: `.env` with `0600` permissions (or `/config/.env` in the shared
+  Docker Compose `config` volume). Secrets are rejected in `satellite.toml`.
+
+To configure manually:
+
+    cp .env.example .env            # fill values in, chmod 600 .env, never commit .env
     cp satellite.example.toml satellite.toml
+
+Or start the local web UI (binds `127.0.0.1:8080` by default) to edit settings
+and write `.env` (`0600`) / `satellite.toml` from a browser:
+
+    .venv/bin/hermes-voice-satellite-ui --config satellite.toml --env-file .env
+
+Open `http://127.0.0.1:8080/` for settings (secrets are write-only and never
+displayed back) and `http://127.0.0.1:8080/status` for the `SatelliteState` and
+recent log lines. The UI intentionally does not include a restart button;
+restart the service manually or via systemd/Docker after saving changes.
 
 Required environment variables:
 
@@ -88,7 +113,8 @@ Common settings:
 - `SATELLITE_HOST`
 - `HERMES_BASE_URL` (default `http://127.0.0.1:8642/v1`)
 - `HERMES_MODEL` (default `hermes-agent`)
-- `STT_URI`, `TTS_URI`, `TTS_VOICE`
+- `STT_URI`, `STT_MODEL` (default `small`), `STT_LANGUAGE` (default `el`)
+- `TTS_URI`, `TTS_VOICE`, `TTS_LENGTH_SCALE` (default `1.15`)
 - `OUTPUT_SAMPLE_RATE`: set it to the rate the satellite speaker expects.
   For the Voice PE firmware in `firmware/` use `48000`.
 

@@ -1,0 +1,324 @@
+"""Tests for the FastAPI configuration and status web UI."""
+
+from __future__ import annotations
+
+import json
+import stat
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from hermes_voice_satellite.config import load_settings, write_settings_toml
+from hermes_voice_satellite.satellite import SatelliteState
+from hermes_voice_satellite.ui import DEFAULT_UI_HOST, DEFAULT_UI_PORT, build_parser, create_app, main
+
+
+def _valid_form(**overrides: str) -> dict[str, str]:
+    payload = {
+        "satellite_host": "192.0.2.10",
+        "satellite_port": "6053",
+        "stt_uri": "tcp://127.0.0.1:10300",
+        "stt_model": "small",
+        "stt_language": "el",
+        "tts_uri": "tcp://127.0.0.1:10200",
+        "tts_voice": "el_GR-rapunzelina-medium",
+        "tts_length_scale": "1.15",
+        "hermes_base_url": "http://127.0.0.1:8642/v1",
+        "hermes_model": "hermes-agent",
+        "output_sample_rate": "48000",
+        "silence_seconds": "0.9",
+        "speech_threshold": "600",
+        "log_level": "INFO",
+        "api_server_key": "",
+        "satellite_noise_psk": "",
+    }
+    payload.update(overrides)
+    return payload
+
+
+async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: Path) -> None:
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/")
+
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    html = resp.text
+    for field_name in (
+        'name="satellite_host"',
+        'name="satellite_port"',
+        'name="stt_uri"',
+        'name="stt_model"',
+        'name="stt_language"',
+        'name="tts_uri"',
+        'name="tts_voice"',
+        'name="tts_length_scale"',
+        'name="hermes_base_url"',
+        'name="hermes_model"',
+        'name="output_sample_rate"',
+        'name="silence_seconds"',
+        'name="speech_threshold"',
+        'name="log_level"',
+        'name="api_server_key"',
+        'name="satellite_noise_psk"',
+    ):
+        assert field_name in html
+    assert "restart" not in html.lower()
+
+
+async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "satellite.toml"
+    env_path = tmp_path / ".env"
+
+    # Seed a non-form setting (request_timeout) to verify UI preserves it on save.
+    write_settings_toml(
+        cfg_path,
+        {
+            "satellite": {"host": "192.0.2.1"},
+            "service": {"request_timeout": 90.0},
+        },
+    )
+
+    api_secret = "sk-top-secret-hermes-key-98765"
+    psk_secret = "super+secret+noise+psk=="
+
+    app = create_app(config_path=cfg_path, env_path=env_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        follow_redirects=False,
+    ) as client:
+        post_resp = await client.post(
+            "/settings",
+            data=_valid_form(
+                satellite_host="192.0.2.77",
+                stt_model="medium",
+                stt_language="en",
+                tts_voice="en_US-lessac-medium",
+                tts_length_scale="1.05",
+                output_sample_rate="48000",
+                silence_seconds="1.2",
+                speech_threshold="750",
+                log_level="DEBUG",
+                api_server_key=api_secret,
+                satellite_noise_psk=psk_secret,
+            ),
+        )
+        assert post_resp.status_code == 303
+        assert post_resp.headers["location"] == "/?saved=1"
+
+        # Verify satellite.toml round-trips via Settings and has NO secrets.
+        toml_raw = cfg_path.read_text(encoding="utf-8")
+        assert api_secret not in toml_raw
+        assert psk_secret not in toml_raw
+
+        settings = load_settings(
+            config_path=str(cfg_path),
+            environ={"API_SERVER_KEY": api_secret, "SATELLITE_NOISE_PSK": psk_secret},
+        )
+        assert settings.satellite_host == "192.0.2.77"
+        assert settings.stt_model == "medium"
+        assert settings.stt_language == "en"
+        assert settings.tts_voice == "en_US-lessac-medium"
+        assert settings.tts_length_scale == 1.05
+        assert settings.output_sample_rate == 48000
+        assert settings.silence_seconds == 1.2
+        assert settings.speech_threshold == 750
+        assert settings.log_level == "DEBUG"
+        assert settings.request_timeout == 90.0
+
+        # Verify .env has mode 0600 and stores the secrets.
+        assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+        env_raw = env_path.read_text(encoding="utf-8")
+        assert f"API_SERVER_KEY={api_secret}" in env_raw
+        assert f"SATELLITE_NOISE_PSK={psk_secret}" in env_raw
+
+        # Verify HTML and JSON endpoints NEVER render secrets back.
+        page_resp = await client.get("/?saved=1")
+        assert page_resp.status_code == 200
+        assert api_secret not in page_resp.text
+        assert psk_secret not in page_resp.text
+        assert "Settings saved." in page_resp.text
+        assert "192.0.2.77" in page_resp.text
+        assert "configured" in page_resp.text
+
+        api_resp = await client.get("/api/settings")
+        assert api_resp.status_code == 200
+        assert api_secret not in api_resp.text
+        assert psk_secret not in api_resp.text
+        body = api_resp.json()
+        assert body["settings"]["satellite"]["host"] == "192.0.2.77"
+        assert body["settings"]["stt"]["model"] == "medium"
+        assert body["settings"]["tts"]["length_scale"] == 1.05
+        assert body["secrets"] == {
+            "API_SERVER_KEY": True,
+            "SATELLITE_NOISE_PSK": True,
+        }
+
+        # Saving again with empty secret inputs must preserve existing secrets.
+        second_post = await client.post(
+            "/settings",
+            data=_valid_form(satellite_host="192.0.2.88", api_server_key="", satellite_noise_psk=""),
+        )
+        assert second_post.status_code == 303
+        env_after = env_path.read_text(encoding="utf-8")
+        assert f"API_SERVER_KEY={api_secret}" in env_after
+        assert f"SATELLITE_NOISE_PSK={psk_secret}" in env_after
+
+
+async def test_settings_post_validation_error_never_echoes_secrets(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "satellite.toml"
+    env_path = tmp_path / ".env"
+    app = create_app(config_path=cfg_path, env_path=env_path)
+
+    leaked_api = "sk-must-never-appear-in-error-page"
+    leaked_psk = "psk-must-never-appear-in-error-page"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/settings",
+            data=_valid_form(
+                stt_uri="http://127.0.0.1:10300",  # invalid scheme, must be tcp://
+                api_server_key=leaked_api,
+                satellite_noise_psk=leaked_psk,
+            ),
+        )
+
+    assert resp.status_code == 422
+    assert "Configuration error:" in resp.text
+    assert "stt_uri" in resp.text
+    assert leaked_api not in resp.text
+    assert leaked_psk not in resp.text
+    assert not cfg_path.exists()
+    assert not env_path.exists()
+
+
+async def test_settings_post_invalid_secret_control_char_aborts_before_toml_write(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "satellite.toml"
+    env_path = tmp_path / ".env"
+    app = create_app(config_path=cfg_path, env_path=env_path)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.post(
+            "/settings",
+            data=_valid_form(api_server_key="bad-key\nEXTRA=1"),
+        )
+
+    assert resp.status_code == 422
+    assert "bad-key" not in resp.text
+    assert not cfg_path.exists()
+    assert not env_path.exists()
+
+
+@pytest.mark.parametrize("state", list(SatelliteState))
+async def test_status_endpoints_report_satellite_state_enum_and_logs(
+    tmp_path: Path,
+    state: SatelliteState,
+) -> None:
+    log_path = tmp_path / "satellite.log"
+    log_lines = [
+        json.dumps({"event": f"line_{i:02d}", "state": "idle"}) for i in range(1, 11)
+    ]
+    log_path.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        log_path=log_path,
+        state_provider=lambda: state,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        html_resp = await client.get("/status?lines=3")
+        api_resp = await client.get("/api/status?lines=3")
+        health_resp = await client.get("/healthz")
+
+    assert health_resp.status_code == 200
+    assert health_resp.json() == {"status": "ok"}
+
+    assert html_resp.status_code == 200
+    assert state.value in html_resp.text
+    assert "line_10" in html_resp.text
+    assert "line_08" in html_resp.text
+    assert "line_01" not in html_resp.text
+    assert "line_07" not in html_resp.text
+    assert '<button type="submit">restart' not in html_resp.text.lower()
+
+    assert api_resp.status_code == 200
+    payload = api_resp.json()
+    assert payload["state"] == state.value
+    assert payload["state_source"] == "live"
+    assert payload["valid_states"] == [s.value for s in SatelliteState]
+    assert len(payload["logs"]) == 3
+    assert "line_10" in payload["logs"][-1]
+
+
+async def test_status_reads_state_from_status_file_and_logs_fallback(tmp_path: Path) -> None:
+    status_file = tmp_path / "status.json"
+    log_file = tmp_path / "satellite.log"
+    log_file.write_text(
+        json.dumps({"event": "turn_started", "state": "capturing"}) + "\n",
+        encoding="utf-8",
+    )
+
+    # 1. Fallback to logs when status file does not exist.
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        log_path=log_file,
+        status_path=status_file,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp_logs = await client.get("/api/status")
+        assert resp_logs.json()["state"] == SatelliteState.CAPTURING.value
+        assert resp_logs.json()["state_source"] == "logs"
+
+        # 2. Status file takes precedence over logs.
+        status_file.write_text(json.dumps({"state": "playing"}), encoding="utf-8")
+        resp_file = await client.get("/api/status")
+        assert resp_file.json()["state"] == SatelliteState.PLAYING.value
+        assert resp_file.json()["state_source"] == "status_file"
+
+
+def test_ui_cli_defaults_to_loopback_host() -> None:
+    parser = build_parser(environ={})
+    args = parser.parse_args([])
+    assert args.host == DEFAULT_UI_HOST == "127.0.0.1"
+    assert args.port == DEFAULT_UI_PORT == 8080
+
+    seen: list[tuple[str, int]] = []
+
+    def _runner(_app: Any, host: str, port: int) -> None:
+        seen.append((host, port))
+
+    code = main([], environ={}, runner=_runner)
+    assert code == 0
+    assert seen == [("127.0.0.1", 8080)]
+
+    seen.clear()
+    code_override = main(
+        ["--host", "127.0.0.1", "--port", "9090"],
+        environ={},
+        runner=_runner,
+    )
+    assert code_override == 0
+    assert seen == [("127.0.0.1", 9090)]

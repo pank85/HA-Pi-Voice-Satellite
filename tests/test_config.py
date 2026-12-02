@@ -179,3 +179,172 @@ def test_no_secrets_in_repr() -> None:
     assert "super-secret-api-key-123" not in rendered
     assert "psk-secret-xyz" not in rendered
     assert "pw-secret-xyz" not in rendered
+
+
+def test_stt_and_tts_extended_settings_defaults_and_overrides(tmp_path: Path) -> None:
+    defaults = load_settings(environ=_base_env())
+    assert defaults.stt_model == "small"
+    assert defaults.stt_language == "el"
+    assert defaults.tts_length_scale == 1.15
+
+    cfg = tmp_path / "extended.toml"
+    cfg.write_text(
+        '[satellite]\nhost = "192.0.2.10"\n'
+        '[stt]\nmodel = "medium"\nlanguage = "en"\n'
+        '[tts]\nlength_scale = 0.95\n',
+        encoding="utf-8",
+    )
+    from_toml = load_settings(config_path=str(cfg), environ={"API_SERVER_KEY": "k"})
+    assert from_toml.stt_model == "medium"
+    assert from_toml.stt_language == "en"
+    assert from_toml.tts_length_scale == 0.95
+
+    from_env = load_settings(
+        config_path=str(cfg),
+        environ={
+            "API_SERVER_KEY": "k",
+            "STT_MODEL": "tiny",
+            "STT_LANGUAGE": "de",
+            "TTS_LENGTH_SCALE": "1.35",
+        },
+    )
+    assert from_env.stt_model == "tiny"
+    assert from_env.stt_language == "de"
+    assert from_env.tts_length_scale == 1.35
+
+
+@pytest.mark.parametrize(
+    ("env_key", "bad_value"),
+    [
+        ("STT_MODEL", "   "),
+        ("STT_LANGUAGE", ""),
+        ("TTS_LENGTH_SCALE", "0"),
+        ("TTS_LENGTH_SCALE", "-1.2"),
+        ("TTS_LENGTH_SCALE", "not-a-float"),
+    ],
+)
+def test_invalid_extended_settings_rejected(env_key: str, bad_value: str) -> None:
+    env = _base_env()
+    env[env_key] = bad_value
+    with pytest.raises(ConfigError):
+        load_settings(environ=env)
+
+
+def test_write_settings_toml_round_trip(tmp_path: Path) -> None:
+    from hermes_voice_satellite.config import load_toml_values, write_settings_toml
+
+    cfg = tmp_path / "satellite.toml"
+    written = write_settings_toml(
+        cfg,
+        {
+            "satellite": {"host": "192.0.2.42", "port": 6054},
+            "stt": {"uri": "tcp://192.0.2.20:10300", "model": "base", "language": "en"},
+            "hermes": {"base_url": "http://192.0.2.30:8642/v1", "model": "hermes-custom"},
+            "tts": {
+                "uri": "tcp://192.0.2.20:10200",
+                "voice": "en_US-lessac-medium",
+                "length_scale": 1.25,
+            },
+            "service": {
+                "request_timeout": 45.0,
+                "max_capture_seconds": 25.0,
+                "silence_seconds": 1.1,
+                "speech_threshold": 650,
+                "output_sample_rate": 48000,
+                "reconnect_initial": 2.0,
+                "reconnect_max": 60.0,
+                "log_level": "debug",
+            },
+        },
+    )
+    reloaded = load_settings(config_path=str(cfg), environ={"API_SERVER_KEY": "test-key"})
+    assert reloaded.satellite_host == written.satellite_host == "192.0.2.42"
+    assert reloaded.satellite_port == 6054
+    assert reloaded.stt_uri == "tcp://192.0.2.20:10300"
+    assert reloaded.stt_model == "base"
+    assert reloaded.stt_language == "en"
+    assert reloaded.hermes_base_url == "http://192.0.2.30:8642/v1"
+    assert reloaded.hermes_model == "hermes-custom"
+    assert reloaded.tts_uri == "tcp://192.0.2.20:10200"
+    assert reloaded.tts_voice == "en_US-lessac-medium"
+    assert reloaded.tts_length_scale == 1.25
+    assert reloaded.request_timeout == 45.0
+    assert reloaded.max_capture_seconds == 25.0
+    assert reloaded.silence_seconds == 1.1
+    assert reloaded.speech_threshold == 650
+    assert reloaded.output_sample_rate == 48000
+    assert reloaded.reconnect_initial == 2.0
+    assert reloaded.reconnect_max == 60.0
+    assert reloaded.log_level == "DEBUG"
+
+    loaded_dict = load_toml_values(cfg)
+    assert loaded_dict["stt"]["model"] == "base"
+    assert loaded_dict["tts"]["length_scale"] == 1.25
+    raw_text = cfg.read_text(encoding="utf-8")
+    assert "api_key =" not in raw_text
+    assert "noise_psk =" not in raw_text
+
+
+def test_write_settings_toml_rejects_secrets_without_writing(tmp_path: Path) -> None:
+    from hermes_voice_satellite.config import write_settings_toml
+
+    cfg = tmp_path / "satellite.toml"
+    with pytest.raises(ConfigError) as exc_info:
+        write_settings_toml(
+            cfg,
+            {
+                "satellite": {"host": "192.0.2.10", "noise_psk": "secret-psk-leaked"},
+                "hermes": {"api_key": "secret-api-leaked"},
+            },
+        )
+    assert "secret-psk-leaked" not in str(exc_info.value)
+    assert "secret-api-leaked" not in str(exc_info.value)
+    assert not cfg.exists()
+
+
+def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
+    import stat
+
+    from hermes_voice_satellite.config import read_secret_status, write_env_secrets
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# existing comment\nUNRELATED_VAR=keep-me\n", encoding="utf-8")
+
+    assert read_secret_status(env_file) == {
+        "API_SERVER_KEY": False,
+        "SATELLITE_NOISE_PSK": False,
+    }
+
+    write_env_secrets(
+        env_file,
+        {
+            "API_SERVER_KEY": "sk-secret-value-1",
+            "SATELLITE_NOISE_PSK": "base64+psk/value==",
+        },
+    )
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    assert read_secret_status(env_file) == {
+        "API_SERVER_KEY": True,
+        "SATELLITE_NOISE_PSK": True,
+    }
+
+    # Updating one secret while leaving the other blank keeps the other intact.
+    write_env_secrets(
+        env_file,
+        {
+            "API_SERVER_KEY": "sk-secret-value-2",
+            "SATELLITE_NOISE_PSK": "",
+        },
+    )
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    content = env_file.read_text(encoding="utf-8")
+    assert "# existing comment" in content
+    assert "UNRELATED_VAR=keep-me" in content
+    assert "API_SERVER_KEY=sk-secret-value-2" in content
+    assert "SATELLITE_NOISE_PSK=base64+psk/value==" in content
+    assert "sk-secret-value-1" not in content
+
+    # Control characters are rejected without echoing the secret value.
+    with pytest.raises(ConfigError) as exc_info:
+        write_env_secrets(env_file, {"API_SERVER_KEY": "bad-secret\nINJECTED=1"})
+    assert "bad-secret" not in str(exc_info.value)

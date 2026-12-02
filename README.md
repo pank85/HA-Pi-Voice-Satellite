@@ -32,16 +32,18 @@ Assistant dependency.
 - **Stateless Hermes turns**: one `POST /v1/chat/completions` per utterance, UTF-8 safe (Greek included).
 - **Clean playback**: absolute-deadline pacing with a 100 ms prefill, so the device buffer neither starves nor overflows.
 - **Resilient**: exponential reconnect backoff, graceful shutdown, sanitized single-line JSON logs.
-- **Configurable**: TOML file plus environment overrides; secrets are environment-only.
-- **Tested**: 156 mocked unit tests, no live hardware needed.
+- **Configurable**: TOML file plus environment overrides, optional local Web UI (`127.0.0.1:8080`); secrets are environment-only (`0600`).
+- **Tested**: 175 mocked unit tests, no live hardware needed.
 
 ## Repository layout
 
 | Path | What it is |
 | --- | --- |
-| `src/hermes_voice_satellite/` | the service (satellite client, VAD, pipeline, Wyoming/HTTP clients, config) |
+| `src/hermes_voice_satellite/` | the service (satellite client, VAD, pipeline, Wyoming/HTTP clients, config, FastAPI web UI + templates) |
+| `Dockerfile` | `python:3.12-slim` non-root container image for the service and UI |
+| `.github/workflows/ci.yml` | GitHub Actions workflow (`test` + `master` Docker Hub `publish`) |
 | `firmware/` | custom ESPHome config for the Voice PE + build/flash/recovery docs |
-| `deploy/` | compose file for local faster-whisper STT + piper TTS, systemd unit |
+| `deploy/` | compose file for local faster-whisper STT + piper TTS + web UI, systemd unit |
 | `skill/hermes-voice-satellite/` | adoptable Hermes skill (operational knowledge, pitfalls, log helper) |
 | `INSTALL.md` | step-by-step setup written for a Hermes agent to execute |
 | `scripts/check_satellite.py` | preflight check of the satellite's capabilities |
@@ -131,6 +133,7 @@ conversation storage.
 | `aioesphomeapi` | `>= 25.0` | 46.33.0 |
 | `wyoming` | `>= 1.5` | 1.12.0 |
 | `httpx` | `>= 0.27` | 0.29.0 |
+| `fastapi` / `uvicorn` / `jinja2` | `>= 0.115` / `>= 0.30` / `>= 3.1` | web UI |
 | `pytest` (tests) | `>= 8.0` | 9.2.0 |
 | `pytest-asyncio` (tests) | `>= 0.23` | 1.5.0 |
 
@@ -192,8 +195,11 @@ built-in defaults  <  optional TOML file (--config)  <  environment variables
 | `satellite_noise_psk` | `SATELLITE_NOISE_PSK` | *(env only)* | `None` | ESPHome Noise PSK, never logged |
 | `satellite_password` | `SATELLITE_PASSWORD` | *(env only)* | `None` | legacy API password, never logged |
 | `stt_uri` | `STT_URI` | `[stt].uri` | `tcp://127.0.0.1:10300` | `tcp://` with explicit port |
+| `stt_model` | `STT_MODEL` | `[stt].model` | `small` | Whisper model name |
+| `stt_language` | `STT_LANGUAGE` | `[stt].language` | `el` | Whisper language code |
 | `tts_uri` | `TTS_URI` | `[tts].uri` | `tcp://127.0.0.1:10200` | `tcp://` with explicit port |
 | `tts_voice` | `TTS_VOICE` | `[tts].voice` | `el_GR-rapunzelina-medium` | Piper voice name |
+| `tts_length_scale` | `TTS_LENGTH_SCALE` | `[tts].length_scale` | `1.15` | Piper speaking pace (positive float) |
 | `hermes_base_url` | `HERMES_BASE_URL` | `[hermes].base_url` | `http://127.0.0.1:8642/v1` | `/chat/completions` appended once |
 | `hermes_model` | `HERMES_MODEL` | `[hermes].model` | `hermes-agent` | non-empty |
 | `hermes_api_key` | `API_SERVER_KEY` | *(env only)* | *(required)* | Bearer token, never logged |
@@ -215,10 +221,13 @@ port = 6053
 
 [stt]
 uri = "tcp://127.0.0.1:10300"
+model = "small"
+language = "el"
 
 [tts]
 uri = "tcp://127.0.0.1:10200"
 voice = "el_GR-rapunzelina-medium"
+length_scale = 1.15
 
 [hermes]
 # loopback by default; set a LAN host if Hermes runs elsewhere
@@ -248,19 +257,84 @@ SATELLITE_HOST=<ip> .venv/bin/python -m hermes_voice_satellite
 tasks are cancelled and awaited, the voice-assistant subscription is
 unsubscribed once, the API connection is closed and the HTTP client is closed.
 
-### Local STT/TTS containers
+### Web UI
 
-`deploy/docker-compose.yml` runs faster-whisper (Wyoming, port 10300) and
-piper (port 10200):
+A small FastAPI web UI (`hermes-voice-satellite-ui`) lets you inspect and edit
+runtime settings without editing files by hand:
+
+```bash
+.venv/bin/hermes-voice-satellite-ui \
+  --config satellite.toml \
+  --env-file .env
+```
+
+- **Loopback by default**: binds to `127.0.0.1:8080` (`--host` / `UI_HOST`,
+  `--port` / `UI_PORT`).
+- **Single schema**: non-secret settings (Whisper model/language, Piper
+  voice/length scale, output sample rate, STT/TTS URIs, Hermes base URL/model,
+  satellite host/port, silence seconds, speech threshold, log level) are
+  validated through the same `Settings` schema in `config.py` and written
+  atomically to `satellite.toml`.
+- **Write-only secrets**: `API_SERVER_KEY` and `SATELLITE_NOISE_PSK` are never
+  rendered back to the browser. Submitting a value writes it into `.env` with
+  `0600` permissions; leaving the input blank preserves the existing secret.
+- **Status page** (`/status`, JSON at `/api/status`): displays the current
+  `SatelliteState` (`idle`, `capturing`, `processing`, `playing`) and the last
+  N log lines (`?lines=50`).
+- **No restart button**: restarting the satellite service is handled outside
+  the UI (no Docker socket access).
+
+### Docker and local STT/TTS containers
+
+Build the service image from the repository root (`python:3.12-slim`, non-root
+`appuser`):
+
+```bash
+docker build -t pank85/hermes-voice-satellite .
+```
+
+Run local faster-whisper (port `10300`), piper (port `10200`), and the web UI
+(port `8080`) with `deploy/docker-compose.yml`:
 
 ```bash
 docker build -t local/wyoming-faster-whisper deploy/faster-whisper
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
+- All host ports (`10200`, `10300`, `8080`) are published strictly on
+  `127.0.0.1`.
+- The `ui` service mounts the shared `config` volume read-write at `/config`,
+  storing non-secret settings in `/config/satellite.toml` and secrets in
+  `/config/.env` (`0600`).
+- To run the containerized satellite service against the same `config` volume:
+
+```bash
+docker run --rm \
+  -v deploy_config:/config:ro \
+  --env-file .env \
+  pank85/hermes-voice-satellite --config /config/satellite.toml
+```
+
 The whisper model loads once at container start and stays in RAM. On a
 4-core CPU without GPU, `small` is the sweet spot (~2.7 s per short phrase);
 `medium` is ~3x slower with little accuracy gain on short Greek commands.
+
+### CI and Docker Hub publishing
+
+`.github/workflows/ci.yml` defines two jobs:
+
+1. `test` (runs on push, pull requests, and manual dispatch): sets up Python
+   3.12, runs `python -m pip install -e ".[test]"`, and executes
+   `python -m pytest -q`.
+2. `publish` (runs on push to `master` only, after `test` succeeds): verifies
+   that repository secrets `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` are set
+   (failing loudly if either is missing), logs in to Docker Hub, builds the
+   `linux/amd64` image, and pushes `pank85/hermes-voice-satellite:<short-sha>`
+   and `pank85/hermes-voice-satellite:latest`.
+
+To enable publishing on a fork or repository, add `DOCKERHUB_USER` and
+`DOCKERHUB_TOKEN` under GitHub repository **Settings -> Secrets and variables
+-> Actions**.
 
 ### systemd (optional)
 

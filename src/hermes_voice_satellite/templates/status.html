@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Status — Hermes Voice Satellite{% endblock %}
+{% block content %}
+  <section class="card">
+    <h2>Service State</h2>
+    <div class="state-row">
+      {% for item in valid_states %}
+        <span class="badge {% if item == state %}badge-active{% else %}badge-muted{% endif %}">{{ item }}</span>
+      {% endfor %}
+    </div>
+    <p class="hint" style="margin-top: 0.75rem;">
+      Current state: <strong>{{ state }}</strong> (source: {{ state_source }}).
+      Service restarts are managed outside this UI.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>Recent Logs (last {{ line_limit }} lines)</h2>
+    <form method="get" action="/status" style="margin-bottom: 0.85rem; display: flex; gap: 0.5rem; align-items: center;">
+      <label for="lines">Lines:</label>
+      <input id="lines" name="lines" type="number" min="1" max="500" value="{{ line_limit }}" style="width: 90px;">
+      <button type="submit">Refresh</button>
+    </form>
+    {% if logs %}
+      <pre class="logs">{% for line in logs %}{{ line }}
+{% endfor %}</pre>
+    {% else %}
+      <p class="hint">No log lines available yet.</p>
+    {% endif %}
+  </section>
+{% endblock %}

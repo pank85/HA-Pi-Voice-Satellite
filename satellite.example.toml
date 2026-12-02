@@ -7,15 +7,18 @@ host = "192.0.2.10"
 port = 6053
 
 [stt]
-uri = "tcp://0.0.0.0:10300"
+uri = "tcp://127.0.0.1:10300"
+model = "small"
+language = "el"
 
 [hermes]
 base_url = "http://127.0.0.1:8642/v1"
 model = "hermes-agent"
 
 [tts]
-uri = "tcp://0.0.0.0:10200"
+uri = "tcp://127.0.0.1:10200"
 voice = "el_GR-rapunzelina-medium"
+length_scale = 1.15
 
 [service]
 request_timeout = 60.0
