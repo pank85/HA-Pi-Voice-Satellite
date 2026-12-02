@@ -97,6 +97,30 @@ def read_last_log_lines(
     return list(fallback_lines)[-clamped:]
 
 
+def parse_session_turns(log_lines: Sequence[str]) -> list[dict[str, str]]:
+    """Extract a readable conversation (prompt/response) from structured log lines."""
+    turns: list[dict[str, str]] = []
+    for line in log_lines:
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            payload = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(payload, Mapping):
+            continue
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        event = payload.get("event")
+        if event == "stt_transcript":
+            turns.append({"role": "user", "text": text.strip()})
+        elif event == "hermes_response":
+            turns.append({"role": "assistant", "text": text.strip()})
+    return turns
+
+
 def resolve_service_state(
     *,
     state_provider: Callable[[], SatelliteState] | None = None,
@@ -296,6 +320,7 @@ def create_app(
         lines: int = Query(default=default_log_lines, ge=1, le=MAX_LOG_LINES),
     ) -> Response:
         logs = _get_logs(lines)
+        session_turns = parse_session_turns(_get_logs(MAX_LOG_LINES))
         state, state_source = resolve_service_state(
             state_provider=state_provider,
             status_path=resolved_status_path,
@@ -307,6 +332,7 @@ def create_app(
             "state_source": state_source,
             "valid_states": valid_states,
             "logs": logs,
+            "session_turns": session_turns,
             "line_limit": lines,
         }
         return templates.TemplateResponse(

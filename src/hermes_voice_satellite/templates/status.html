@@ -15,6 +15,25 @@
   </section>
 
   <section class="card">
+    <h2>Session (prompt / response)</h2>
+    {% if session_turns %}
+      <div class="chat">
+        {% for turn in session_turns %}
+          <div class="msg msg-{{ turn.role }}">
+            <span class="msg-role">{{ "You" if turn.role == "user" else "Hermes" }}</span>
+            <div class="msg-text">{{ turn.text }}</div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="hint">
+        No conversation yet. Talk to the satellite and the transcript plus the
+        Hermes reply will appear here.
+      </p>
+    {% endif %}
+  </section>
+
+  <section class="card">
     <h2>Recent Logs (last {{ line_limit }} lines)</h2>
     <form method="get" action="/status" style="margin-bottom: 0.85rem; display: flex; gap: 0.5rem; align-items: center;">
       <label for="lines">Lines:</label>

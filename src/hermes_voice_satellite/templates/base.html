@@ -163,6 +163,27 @@
       flex-wrap: wrap;
       align-items: center;
     }
+    .chat {
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+    .msg {
+      padding: 0.6rem 0.8rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      max-width: 92%;
+    }
+    .msg-user { background: #0b1220; align-self: flex-start; }
+    .msg-assistant { background: rgba(56, 189, 248, 0.12); align-self: flex-end; }
+    .msg-role {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .msg-text { margin-top: 0.2rem; white-space: pre-wrap; word-break: break-word; }
   </style>
 </head>
 <body>

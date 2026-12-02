@@ -12,7 +12,14 @@ import pytest
 
 from hermes_voice_satellite.config import load_settings, write_settings_toml
 from hermes_voice_satellite.satellite import SatelliteState
-from hermes_voice_satellite.ui import DEFAULT_UI_HOST, DEFAULT_UI_PORT, build_parser, create_app, main
+from hermes_voice_satellite.ui import (
+    DEFAULT_UI_HOST,
+    DEFAULT_UI_PORT,
+    build_parser,
+    create_app,
+    main,
+    parse_session_turns,
+)
 
 
 def _valid_form(**overrides: str) -> dict[str, str]:
@@ -267,6 +274,56 @@ async def test_status_endpoints_report_satellite_state_enum_and_logs(
     assert payload["valid_states"] == [s.value for s in SatelliteState]
     assert len(payload["logs"]) == 3
     assert "line_10" in payload["logs"][-1]
+
+
+async def test_status_page_renders_session_prompt_and_response(tmp_path: Path) -> None:
+    log_path = tmp_path / "satellite.log"
+    log_path.write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "turn_started", "state": "capturing"}),
+                json.dumps({"event": "stt_transcript", "stage": "stt", "text": "Τι ώρα είναι;"}),
+                json.dumps({"event": "hermes_response", "stage": "hermes", "text": "Είναι 18:30."}),
+                json.dumps({"event": "playback_completed"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        log_path=log_path,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/status")
+
+    assert resp.status_code == 200
+    assert "Session (prompt / response)" in resp.text
+    assert "Τι ώρα είναι;" in resp.text
+    assert "Είναι 18:30." in resp.text
+    assert 'msg-user' in resp.text
+    assert 'msg-assistant' in resp.text
+
+
+def test_parse_session_turns_skips_noise_and_keeps_order() -> None:
+    lines = [
+        "not json",
+        json.dumps({"event": "turn_started"}),
+        json.dumps({"event": "stt_transcript", "text": "  γεια  "}),
+        json.dumps({"event": "hermes_response", "text": ""}),
+        json.dumps({"event": "hermes_response", "text": "γεια σου"}),
+        json.dumps({"event": "stt_transcript", "text": "τι κανεις"}),
+        "{broken",
+    ]
+    assert parse_session_turns(lines) == [
+        {"role": "user", "text": "γεια"},
+        {"role": "assistant", "text": "γεια σου"},
+        {"role": "user", "text": "τι κανεις"},
+    ]
 
 
 async def test_status_reads_state_from_status_file_and_logs_fallback(tmp_path: Path) -> None:

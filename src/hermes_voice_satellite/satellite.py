@@ -1004,6 +1004,13 @@ class SatelliteService:
             stage_events_sent = True
             if stage == "stt_end":
                 current_stage = "stt"
+                log_event(
+                    _LOGGER,
+                    logging.INFO,
+                    "stt_transcript",
+                    stage="stt",
+                    text=payload or "",
+                )
                 self._send_event(
                     gen,
                     turn_id,
@@ -1020,6 +1027,13 @@ class SatelliteService:
                 )
             elif stage == "intent_end":
                 current_stage = "hermes"
+                log_event(
+                    _LOGGER,
+                    logging.INFO,
+                    "hermes_response",
+                    stage="hermes",
+                    text=payload or "",
+                )
                 self._send_event(
                     gen,
                     turn_id,
