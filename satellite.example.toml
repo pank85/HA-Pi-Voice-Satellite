@@ -1,0 +1,28 @@
+# Example non-secret configuration. Pass with: --config satellite.example.toml
+# Secrets (API_SERVER_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) must come
+# from the environment - they are rejected in this file.
+
+[satellite]
+host = "192.0.2.10"
+port = 6053
+
+[stt]
+uri = "tcp://172.16.0.50:10300"
+
+[hermes]
+base_url = "http://127.0.0.1:8642/v1"
+model = "hermes-agent"
+
+[tts]
+uri = "tcp://172.16.0.50:10200"
+voice = "el_GR-rapunzelina-medium"
+
+[service]
+request_timeout = 60.0
+max_capture_seconds = 30.0
+silence_seconds = 0.8
+speech_threshold = 500
+output_sample_rate = 16000
+reconnect_initial = 1.0
+reconnect_max = 30.0
+log_level = "INFO"

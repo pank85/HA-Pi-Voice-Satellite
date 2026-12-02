@@ -2,6 +2,46 @@
 
 Direct ESPHome native API voice-satellite bridge to local Wyoming STT/TTS and the Hermes OpenAI-compatible HTTP API — with **no Home Assistant dependency** in the audio or conversation loop.
 
+## Quickstart
+
+Prerequisites:
+
+- Python 3.11+
+- A Wyoming **whisper** (STT) and **piper** (TTS) server reachable over TCP
+- A **Hermes API server** (OpenAI-compatible, e.g. `http://127.0.0.1:8642/v1`) plus its Bearer key
+- An ESPHome voice satellite whose firmware exposes `VOICE_ASSISTANT | API_AUDIO | SPEAKER` (the `speaker:` component matters — see below)
+
+1. Install:
+
+   ```bash
+   git clone <your-repo-url> hermes-voice-satellite
+   cd hermes-voice-satellite
+   python3 -m venv .venv
+   .venv/bin/pip install -e ".[test]"
+   ```
+
+2. Check the satellite before anything else (the firmware capability check is the most common blocker):
+
+   ```bash
+   export SATELLITE_HOST=192.0.2.10
+   export SATELLITE_NOISE_PSK='<base64 psk>'   # api: encryption: key: from the device config
+   .venv/bin/python scripts/check_satellite.py
+   ```
+
+   Exit `0` means all required features are present. Exit `1` prints exactly which features are missing.
+
+3. Configure: copy `.env.example` and `satellite.example.toml`, fill in your hosts, and export the secrets in your shell (see [Configuration](#configuration)).
+
+4. Run:
+
+   ```bash
+   .venv/bin/hermes-voice-satellite --config satellite.toml
+   ```
+
+5. Talk: trigger the device wake word, speak, and pause. The reply plays through the satellite speaker.
+
+> **Stock firmware warning**: the Home Assistant Voice Preview Edition stock firmware (verified on ESPHome `2026.6.0`) advertises `VOICE_ASSISTANT`, `API_AUDIO`, `ANNOUNCE` and `MULTI_CHANNEL_AUDIO` but **not** `SPEAKER`. It will be rejected by this service. Flash a config with a direct `speaker:` component, or use Home Assistant's own `media_player`-based assist pipeline instead.
+
 ## Architecture
 
 One Python 3.11+ `asyncio` process owns one ESPHome native API connection (`aioesphomeapi`) and serializes one active voice turn at a time:
@@ -171,6 +211,17 @@ export API_SERVER_KEY="<your-hermes-api-key>"
 ```
 
 Send `SIGINT` (Ctrl-C) or `SIGTERM` for graceful shutdown: active capture/pipeline/playback tasks are cancelled and awaited, the voice-assistant subscription is unsubscribed once, the ESPHome API connection is disconnected, and the HTTP client is closed.
+
+### Running as a systemd service (optional)
+
+`deploy/hermes-voice-satellite.service` is a ready-to-adapt unit. It expects the repo at `/opt/hermes-voice-satellite`, a venv there, `satellite.toml` for non-secret settings, and an `EnvironmentFile` holding the secrets:
+
+```bash
+sudo cp deploy/hermes-voice-satellite.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now hermes-voice-satellite
+journalctl -u hermes-voice-satellite -f
+```
 
 ### Logging
 
