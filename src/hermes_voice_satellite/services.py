@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import math
+import wave
 from collections.abc import Callable
 from urllib.parse import urlsplit, urlunsplit
 
@@ -466,8 +468,226 @@ class WyomingTTS:
             raise ServiceError("Wyoming TTS returned invalid raw PCM audio", stage="tts") from None
 
 
+def _build_audio_url(base_url: str, endpoint: str) -> str:
+    """Build an OpenAI-compatible audio endpoint URL (e.g. LiteLLM)."""
+    parts = urlsplit(base_url.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ServiceError("Invalid LiteLLM audio base URL", stage="litellm")
+    if parts.username is not None or parts.password is not None:
+        raise ServiceError("LiteLLM audio base URL must not contain embedded credentials", stage="litellm")
+    if parts.query or parts.fragment:
+        raise ServiceError("LiteLLM audio base URL must not contain query or fragment", stage="litellm")
+    path = parts.path.rstrip("/")
+    if not path.endswith(endpoint):
+        path = f"{path}{endpoint}"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def _encode_wav(pcm: PCM) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(pcm.channels)
+        wav.setsampwidth(pcm.width)
+        wav.setframerate(pcm.rate)
+        wav.writeframes(pcm.audio)
+    return buffer.getvalue()
+
+
+def _decode_wav(data: bytes) -> PCM:
+    try:
+        with wave.open(io.BytesIO(data), "rb") as wav:
+            channels = wav.getnchannels()
+            width = wav.getsampwidth()
+            rate = wav.getframerate()
+            frames = wav.readframes(wav.getnframes())
+    except (wave.Error, EOFError):
+        raise ServiceError("LiteLLM TTS returned invalid WAV audio", stage="tts") from None
+    if width != DEFAULT_SAMPLE_WIDTH:
+        raise ServiceError("LiteLLM TTS returned unsupported sample width", stage="tts")
+    if not frames:
+        raise ServiceError("LiteLLM TTS returned no audio", stage="tts")
+    try:
+        return PCM(audio=frames, rate=rate, width=width, channels=channels)
+    except (TypeError, ValueError):
+        raise ServiceError("LiteLLM TTS returned invalid raw PCM audio", stage="tts") from None
+
+
+class LiteLLMSTT:
+    """OpenAI-compatible /audio/transcriptions client (LiteLLM and similar)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        timeout = _validate_timeout(settings.request_timeout)
+        self._settings = settings
+        self._url = _build_audio_url(settings.stt_uri, "/audio/transcriptions")
+        self._owns_client = http_client is None
+        self._closed = False
+        self._client = (
+            http_client
+            if http_client is not None
+            else httpx.AsyncClient(timeout=httpx.Timeout(timeout), follow_redirects=False)
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client and not self._closed:
+            self._closed = True
+            await self._client.aclose()
+
+    async def transcribe(self, pcm: PCM) -> str:
+        """Send PCM audio (as WAV) to the HTTP STT endpoint and return text."""
+        if not isinstance(pcm, PCM):
+            raise TypeError("pcm must be a PCM instance")
+        if not pcm.audio:
+            raise ServiceError("STT input audio must not be empty", stage="stt")
+        try:
+            validate_pcm_duration(pcm, MAX_AUDIO_SECONDS)
+        except ValueError:
+            raise ServiceError("STT input audio exceeds maximum allowed duration", stage="stt") from None
+        if self._closed:
+            raise ServiceError("LiteLLM STT HTTP client is closed", stage="stt")
+
+        headers = {}
+        if self._settings.litellm_api_key:
+            headers["Authorization"] = f"Bearer {self._settings.litellm_api_key}"
+        data = {
+            "model": self._settings.stt_model,
+            "language": self._settings.stt_language,
+            "response_format": "json",
+        }
+        files = {"file": ("audio.wav", _encode_wav(pcm), "audio/wav")}
+
+        try:
+            async with asyncio.timeout(self._settings.request_timeout):
+                response = await self._client.post(
+                    self._url,
+                    headers=headers,
+                    data=data,
+                    files=files,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(self._settings.request_timeout),
+                )
+        except asyncio.CancelledError:
+            raise
+        except (TimeoutError, httpx.TimeoutException):
+            raise ServiceError("LiteLLM STT request timed out", stage="stt") from None
+        except httpx.HTTPError:
+            raise ServiceError("LiteLLM STT request failed", stage="stt") from None
+
+        if response.status_code != 200:
+            raise ServiceError(
+                f"LiteLLM STT request failed with status {response.status_code}",
+                stage="stt",
+                status_code=response.status_code,
+            )
+        raw_body = response.content
+        if len(raw_body) > MAX_HTTP_RESPONSE_BYTES:
+            raise ServiceError("LiteLLM STT response exceeded maximum allowed size", stage="stt")
+        return self._parse_transcription_body(raw_body)
+
+    @staticmethod
+    def _parse_transcription_body(raw_body: bytes) -> str:
+        try:
+            decoded = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ServiceError("LiteLLM STT returned invalid JSON response", stage="stt") from None
+        if not isinstance(decoded, dict):
+            raise ServiceError("LiteLLM STT returned malformed payload", stage="stt")
+        text = decoded.get("text")
+        if not isinstance(text, str):
+            raise ServiceError("LiteLLM STT returned non-text transcript", stage="stt")
+        text = text.strip()
+        if len(text) > MAX_TEXT_CHARS:
+            raise ServiceError("LiteLLM STT transcript exceeded maximum allowed length", stage="stt")
+        return text
+
+
+class LiteLLMTTS:
+    """OpenAI-compatible /audio/speech client (LiteLLM and similar)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        timeout = _validate_timeout(settings.request_timeout)
+        self._settings = settings
+        self._url = _build_audio_url(settings.tts_uri, "/audio/speech")
+        self._owns_client = http_client is None
+        self._closed = False
+        self._client = (
+            http_client
+            if http_client is not None
+            else httpx.AsyncClient(timeout=httpx.Timeout(timeout), follow_redirects=False)
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client and not self._closed:
+            self._closed = True
+            await self._client.aclose()
+
+    async def synthesize(self, text: str) -> PCM:
+        """Send text to the HTTP TTS endpoint and decode the WAV reply into PCM."""
+        if not isinstance(text, str):
+            raise TypeError("text must be a string")
+        phrase = text.strip()
+        if not phrase:
+            raise ServiceError("TTS input text must not be empty", stage="tts")
+        if len(phrase) > MAX_TEXT_CHARS:
+            raise ServiceError("TTS input text exceeds maximum allowed length", stage="tts")
+        if self._closed:
+            raise ServiceError("LiteLLM TTS HTTP client is closed", stage="tts")
+
+        headers = {"Content-Type": "application/json", "Accept": "audio/wav"}
+        if self._settings.litellm_api_key:
+            headers["Authorization"] = f"Bearer {self._settings.litellm_api_key}"
+        payload = {
+            "model": self._settings.tts_model,
+            "input": phrase,
+            "voice": self._settings.tts_voice,
+            "response_format": "wav",
+        }
+
+        try:
+            async with asyncio.timeout(self._settings.request_timeout):
+                response = await self._client.post(
+                    self._url,
+                    headers=headers,
+                    json=payload,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(self._settings.request_timeout),
+                )
+        except asyncio.CancelledError:
+            raise
+        except (TimeoutError, httpx.TimeoutException):
+            raise ServiceError("LiteLLM TTS request timed out", stage="tts") from None
+        except httpx.HTTPError:
+            raise ServiceError("LiteLLM TTS request failed", stage="tts") from None
+
+        if response.status_code != 200:
+            raise ServiceError(
+                f"LiteLLM TTS request failed with status {response.status_code}",
+                stage="tts",
+                status_code=response.status_code,
+            )
+        audio_bytes = response.content
+        if len(audio_bytes) > MAX_HTTP_RESPONSE_BYTES:
+            raise ServiceError("LiteLLM TTS response exceeded maximum allowed size", stage="tts")
+        pcm = _decode_wav(audio_bytes)
+        max_bytes = max_pcm_bytes(pcm.rate, MAX_AUDIO_SECONDS, width=pcm.width, channels=pcm.channels)
+        if len(pcm.audio) > max_bytes:
+            raise ServiceError("LiteLLM TTS audio exceeded maximum allowed duration", stage="tts")
+        return pcm
+
+
 __all__ = [
     "HermesChat",
+    "LiteLLMSTT",
+    "LiteLLMTTS",
     "MAX_CHAT_OUTPUT_CHARS",
     "MAX_HTTP_RESPONSE_BYTES",
     "MAX_TEXT_CHARS",

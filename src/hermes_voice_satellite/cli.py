@@ -9,6 +9,7 @@ import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, TextIO
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -22,7 +23,7 @@ from .satellite import (
     configure_logging,
     log_event,
 )
-from .services import HermesChat, WyomingSTT, WyomingTTS
+from .services import HermesChat, LiteLLMSTT, LiteLLMTTS, WyomingSTT, WyomingTTS
 
 _LOGGER = logging.getLogger(LOGGER_NAME)
 
@@ -48,6 +49,20 @@ def build_parser() -> argparse.ArgumentParser:
         version=f"%(prog)s {__version__}",
     )
     return parser
+
+
+def _make_stt(settings: Settings) -> Any:
+    """Pick the STT adapter from the URI scheme: tcp:// = Wyoming, http(s):// = LiteLLM."""
+    if urlsplit(settings.stt_uri).scheme in ("http", "https"):
+        return LiteLLMSTT(settings)
+    return WyomingSTT(settings)
+
+
+def _make_tts(settings: Settings) -> Any:
+    """Pick the TTS adapter from the URI scheme: tcp:// = Wyoming, http(s):// = LiteLLM."""
+    if urlsplit(settings.tts_uri).scheme in ("http", "https"):
+        return LiteLLMTTS(settings)
+    return WyomingTTS(settings)
 
 
 def _default_http_client(settings: Settings) -> httpx.AsyncClient:
@@ -99,9 +114,9 @@ async def run_service(
     http_client = (http_client_factory or _default_http_client)(settings)
 
     try:
-        stt = WyomingSTT(settings)
+        stt = _make_stt(settings)
         chat = HermesChat(settings, http_client=http_client)
-        tts = WyomingTTS(settings)
+        tts = _make_tts(settings)
         pipeline = ConversationPipeline(stt, chat, tts)
         service = (
             service_factory(settings, pipeline)

@@ -135,7 +135,7 @@ def test_unknown_toml_keys_rejected(tmp_path: Path, toml_body: str) -> None:
 @pytest.mark.parametrize(
     ("env_key", "bad_value"),
     [
-        ("STT_URI", "http://127.0.0.1:10300"),
+        ("STT_URI", "ftp://127.0.0.1:10300"),
         ("STT_URI", "tcp://127.0.0.1"),
         ("STT_URI", "tcp://user:pass@127.0.0.1:10300"),
         ("TTS_URI", "ws://127.0.0.1:10200"),
@@ -313,6 +313,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     assert read_secret_status(env_file) == {
         "API_SERVER_KEY": False,
         "SATELLITE_NOISE_PSK": False,
+        "LITELLM_API_KEY": False,
     }
 
     write_env_secrets(
@@ -326,6 +327,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     assert read_secret_status(env_file) == {
         "API_SERVER_KEY": True,
         "SATELLITE_NOISE_PSK": True,
+        "LITELLM_API_KEY": False,
     }
 
     # Updating one secret while leaving the other blank keeps the other intact.

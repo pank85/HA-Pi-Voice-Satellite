@@ -16,8 +16,8 @@ from urllib.parse import urlparse
 
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK")
-_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD"})
+SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "LITELLM_API_KEY")
+_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY"})
 _PLAIN_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:+=-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
@@ -25,7 +25,7 @@ _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
     "stt": frozenset({"uri", "model", "language"}),
     "hermes": frozenset({"base_url", "model"}),
-    "tts": frozenset({"uri", "voice", "length_scale"}),
+    "tts": frozenset({"uri", "voice", "model", "length_scale"}),
     "service": frozenset(
         {
             "request_timeout",
@@ -67,7 +67,9 @@ class Settings:
     hermes_model: str = "hermes-agent"
     tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
+    tts_model: str = "tts-1"
     tts_length_scale: float = 1.15
+    litellm_api_key: str | None = field(default=None, repr=False)
     request_timeout: float = 60.0
     max_capture_seconds: float = 30.0
     silence_seconds: float = 0.8
@@ -156,6 +158,13 @@ def _validate_uri(value: Any, name: str, *, allowed_schemes: frozenset[str], req
     return uri
 
 
+def _require_port_for_tcp(uri: str, name: str) -> None:
+    """TCP URIs need an explicit port; HTTP(S) endpoints may use defaults."""
+    parsed = urlparse(uri)
+    if parsed.scheme == "tcp" and parsed.port is None:
+        raise ConfigError(f"{name} must include an explicit port")
+
+
 def _validate_toml_table(data: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(data, Mapping):
         raise ConfigError("TOML root must be a table")
@@ -229,6 +238,11 @@ def _build_settings(
     raw_password = env.get("SATELLITE_PASSWORD")
     satellite_password = raw_password.strip() if raw_password and raw_password.strip() else None
 
+    raw_litellm_key = env.get("LITELLM_API_KEY")
+    litellm_api_key = (
+        raw_litellm_key.strip() if raw_litellm_key and raw_litellm_key.strip() else None
+    )
+
     satellite_port = _parse_int(
         _pick("satellite", "port", "SATELLITE_PORT", 6053),
         "satellite_port",
@@ -238,9 +252,10 @@ def _build_settings(
     stt_uri = _validate_uri(
         _pick("stt", "uri", "STT_URI", "tcp://127.0.0.1:10300"),
         "stt_uri",
-        allowed_schemes=frozenset({"tcp"}),
-        require_port=True,
+        allowed_schemes=frozenset({"tcp", "http", "https"}),
+        require_port=False,
     )
+    _require_port_for_tcp(stt_uri, "stt_uri")
     stt_model = _parse_non_empty_str(
         _pick("stt", "model", "STT_MODEL", "small"),
         "stt_model",
@@ -262,12 +277,17 @@ def _build_settings(
     tts_uri = _validate_uri(
         _pick("tts", "uri", "TTS_URI", "tcp://127.0.0.1:10200"),
         "tts_uri",
-        allowed_schemes=frozenset({"tcp"}),
-        require_port=True,
+        allowed_schemes=frozenset({"tcp", "http", "https"}),
+        require_port=False,
     )
+    _require_port_for_tcp(tts_uri, "tts_uri")
     tts_voice = _parse_non_empty_str(
         _pick("tts", "voice", "TTS_VOICE", "el_GR-rapunzelina-medium"),
         "tts_voice",
+    )
+    tts_model = _parse_non_empty_str(
+        _pick("tts", "model", "TTS_MODEL", "tts-1"),
+        "tts_model",
     )
     tts_length_scale = _parse_positive_float(
         _pick("tts", "length_scale", "TTS_LENGTH_SCALE", 1.15),
@@ -331,7 +351,9 @@ def _build_settings(
         hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
+        tts_model=tts_model,
         tts_length_scale=tts_length_scale,
+        litellm_api_key=litellm_api_key,
         request_timeout=request_timeout,
         max_capture_seconds=max_capture_seconds,
         silence_seconds=silence_seconds,
@@ -373,6 +395,7 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
         "tts": {
             "uri": defaults.tts_uri,
             "voice": defaults.tts_voice,
+            "model": defaults.tts_model,
             "length_scale": defaults.tts_length_scale,
         },
         "service": {
@@ -424,6 +447,7 @@ def serialize_settings_toml(settings: Settings) -> str:
         "[tts]",
         f"uri = {json.dumps(settings.tts_uri, ensure_ascii=False)}",
         f"voice = {json.dumps(settings.tts_voice, ensure_ascii=False)}",
+        f"model = {json.dumps(settings.tts_model, ensure_ascii=False)}",
         f"length_scale = {settings.tts_length_scale}",
         "",
         "[service]",

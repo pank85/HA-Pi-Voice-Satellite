@@ -78,6 +78,12 @@
           <p class="hint">Voice id as <code>language-speaker-quality</code>, e.g. <code>el_GR-rapunzelina-medium</code>. Downloaded on first use.</p>
         </div>
         <div class="field">
+          <label for="tts_model">TTS model (LiteLLM)</label>
+          <input id="tts_model" name="tts_model" type="text" required
+                 value="{{ values.tts.model }}">
+          <p class="hint">Model name sent to an HTTP (LiteLLM/OpenAI-compatible) TTS endpoint, e.g. <code>tts-model</code>. Ignored for Wyoming Piper.</p>
+        </div>
+        <div class="field">
           <label for="tts_length_scale">Piper length scale</label>
           <input id="tts_length_scale" name="tts_length_scale" type="number" step="0.05" min="0.1" required
                  value="{{ values.tts.length_scale }}">
@@ -171,6 +177,19 @@
           <input id="satellite_noise_psk" name="satellite_noise_psk" type="password" value=""
                  autocomplete="new-password" placeholder="Enter new PSK to update">
           <p class="hint">Shared Noise PSK for the encrypted connection to the satellite. Must match the one in the firmware secrets.</p>
+        </div>
+        <div class="field">
+          <label for="litellm_api_key">
+            LITELLM_API_KEY
+            {% if secret_status.LITELLM_API_KEY %}
+              <span class="badge badge-ok">configured</span>
+            {% else %}
+              <span class="badge badge-muted">not set</span>
+            {% endif %}
+          </label>
+          <input id="litellm_api_key" name="litellm_api_key" type="password" value=""
+                 autocomplete="new-password" placeholder="Enter new LiteLLM key to update">
+          <p class="hint">Bearer key for HTTP STT/TTS endpoints (LiteLLM). Use a virtual key scoped to the audio models, never the master key.</p>
         </div>
       </div>
     </section>

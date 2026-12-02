@@ -254,6 +254,7 @@ def create_app(
         stt_language: str = Form(""),
         tts_uri: str = Form(""),
         tts_voice: str = Form(""),
+        tts_model: str = Form(""),
         tts_length_scale: str = Form(""),
         hermes_base_url: str = Form(""),
         hermes_model: str = Form(""),
@@ -263,6 +264,7 @@ def create_app(
         log_level: str = Form(""),
         api_server_key: str = Form(""),
         satellite_noise_psk: str = Form(""),
+        litellm_api_key: str = Form(""),
     ) -> Response:
         # Preserve non-form service settings (timeouts, reconnect bounds) from existing TOML or defaults.
         base_values, _ = _load_values_for_view(config_file)
@@ -283,6 +285,7 @@ def create_app(
             "tts": {
                 "uri": tts_uri,
                 "voice": tts_voice,
+                "model": tts_model or base_values["tts"].get("model", ""),
                 "length_scale": tts_length_scale,
             },
             "service": {
@@ -297,6 +300,7 @@ def create_app(
         secret_updates = {
             "API_SERVER_KEY": api_server_key,
             "SATELLITE_NOISE_PSK": satellite_noise_psk,
+            "LITELLM_API_KEY": litellm_api_key,
         }
 
         try:

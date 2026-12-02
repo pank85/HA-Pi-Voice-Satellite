@@ -168,6 +168,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         assert body["secrets"] == {
             "API_SERVER_KEY": True,
             "SATELLITE_NOISE_PSK": True,
+            "LITELLM_API_KEY": False,
         }
 
         # Saving again with empty secret inputs must preserve existing secrets.
@@ -196,7 +197,7 @@ async def test_settings_post_validation_error_never_echoes_secrets(tmp_path: Pat
         resp = await client.post(
             "/settings",
             data=_valid_form(
-                stt_uri="http://127.0.0.1:10300",  # invalid scheme, must be tcp://
+                stt_uri="ftp://127.0.0.1:10300",  # invalid scheme, must be tcp:// or http(s)://
                 api_server_key=leaked_api,
                 satellite_noise_psk=leaked_psk,
             ),
