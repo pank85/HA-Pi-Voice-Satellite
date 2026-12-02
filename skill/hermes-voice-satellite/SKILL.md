@@ -1,0 +1,111 @@
+---
+name: hermes-voice-satellite
+description: Use when setting up or debugging an ESPHome voice satellite (Voice PE) bridged to Hermes.
+---
+
+# hermes-voice-satellite
+
+Direct ESPHome-native-API voice bridge: satellite mic -> local RMS VAD -> Wyoming
+STT (whisper/faster-whisper) -> Hermes HTTP API -> Wyoming TTS (piper) ->
+satellite speaker. No Home Assistant in the audio or conversation loop.
+
+## Layout of the repo
+- Service source: `src/hermes_voice_satellite/`; tests: `.venv/bin/python -m pytest`
+- Firmware: `firmware/` with its own `.venv` (ESPHome) and a gitignored `secrets.yaml`
+- Stock firmware backup: `firmware/stock/`
+- Local STT/TTS containers: `deploy/docker-compose.yml`, `deploy/faster-whisper/Dockerfile`
+- Agent-driven setup: `INSTALL.md`; human docs: `README.md`, `firmware/README.md`
+
+## Device facts (ESPHome voice satellite)
+- Check capabilities before debugging anything else:
+  `SATELLITE_HOST=<ip> SATELLITE_NOISE_PSK=<psk> .venv/bin/python scripts/check_satellite.py`
+- Stock Voice PE firmware advertises `VOICE_ASSISTANT | API_AUDIO | ANNOUNCE |
+  MULTI_CHANNEL_AUDIO` but **not `SPEAKER`** -> the service refuses it by design
+  (`UnsupportedDeviceError`). It must be reflashed (see `firmware/`).
+- After reflash with your own API key, Home Assistant marks the device
+  unavailable. Expected; remove the ESPHome entry from HA when ditching HA.
+- `satellite_connected` means the device is reachable; a red LED with an
+  immediate close is a capture rejection, not a connection failure.
+
+## Firmware pitfalls (hard-won)
+- ESPHome `voice_assistant` treats `media_player:` and `speaker:` as mutually
+  exclusive output. Use `speaker: announcement_resampling_speaker` to advertise
+  SPEAKER; the announcement resampler feeds the same mixer path as the (clean)
+  wake sounds, which beats pointing at `i2s_audio_speaker` or a media resampler.
+- The resampling speaker is 48 kHz 16-bit -> set the service
+  `OUTPUT_SAMPLE_RATE=48000` (Piper output gets resampled).
+- Keep exactly ONE microphone tap. Two taps stream stereo (`data2`) and the
+  service rejects it: `capture_invalid_audio reason=multi_channel_unsupported`.
+- WiFi credentials stored in NVS survive OTA; keep a fallback `wifi: ap:` +
+  `captive_portal:` for recovery.
+- `esphome run` stays attached after upload streaming logs, so piped through
+  `tail` it looks hung. Use `esphome upload` for flash-only, or kill the run
+  once OTA reports success. Verify what actually runs via
+  `device_info().compilation_time` over the native API.
+- USB-C reflash of the stock config is the recovery path if it does not boot.
+
+## Debugging: turn completes but nothing/something bad is heard
+- `playback_completed` only proves the PCM was handed to the speaker. Never
+  "fix" STT/LLM on a sound-quality complaint.
+- Capture the device's own logs while reproducing: `scripts/sat_logs.py`
+  (env `SATELLITE_HOST`, `SATELLITE_NOISE_PSK`, seconds as argv), grep for `[E]`.
+  Kill leftover `esphome run` processes first: they hold the log subscription
+  and while they do, `sat_logs.py` receives nothing at all.
+- `[E][voice_assistant:...]: Cannot receive audio, buffer is full` during a
+  reply = TTS PCM dropped because the speaker chain is not draining fast
+  enough. The bridge still logs `playback_completed`. Fix in this order:
+  1. `speaker: announcement_resampling_speaker` (mixer path), not i2s direct;
+  2. `OUTPUT_SAMPLE_RATE` equal to the speaker chain rate (48000);
+  3. pace on an absolute deadline with ~100 ms prefill, never per-chunk elapsed;
+  4. re-capture logs and confirm the buffer-full lines are gone.
+- Sample-rate/format mismatch is audible, never logged: 16 kHz PCM into the
+  48 kHz chain plays ~3x fast ("mice in fast forward"); 16-bit mono written
+  straight into the 32-bit stereo i2s speaker sounds duck-like/destroyed.
+- Per-chunk pacing drifts: sleeping `chunk_duration - elapsed` accumulates
+  overshoot, and any margin > 1 makes the stream progressively slower than
+  realtime -> underruns (pauses between words).
+- An inaudible `media_player` announcement is inconclusive unless the device log
+  shows the source played: `[E][speaker_source_media_player]: Announcement
+  source error` means the test audio never reached the speaker.
+- A wake sound you hear but a silent/bad reply already proves the amplifier and
+  DAC work; spend no time on hardware after that.
+
+## Service config gotchas
+- Secrets are env-only: `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`,
+  `SATELLITE_PASSWORD`; TOML rejects them.
+- The Hermes API server returns 401 without the Bearer key (that is healthy).
+- Logs are JSON on stderr; `LOG_LEVEL=DEBUG` for detail.
+- Whisper/piper containers must be up; default Greek voice
+  `el_GR-rapunzelina-medium`.
+- Piper rate is tunable in its compose command: `--length-scale`
+  (Greek voice reads slightly fast; 1.15 is a good start) and
+  `--sentence-silence` for pauses. Piper CLI options live only in the
+  container venv: `docker exec piper sh -c 'cd /usr/src && .venv/bin/python3 -m
+  wyoming_piper --help'`.
+- A whisper restart mid-turn shows up as an instant `pipeline_error` stage
+  `stt` right after `capture_finalized`; check container uptime first.
+- `docker compose up -d <svc>` alone can be classified as a long-lived server by
+  agent terminals and refused; append an exit echo:
+  `docker compose up -d whisper >/dev/null 2>&1; echo up=$?`, then poll
+  `docker logs --tail 3 whisper` for `Ready`.
+
+## Measuring latency
+Feed piper output back into whisper, then the chat client, timing each stage.
+On a 4-core CPU with no GPU: faster-whisper `small` ~2.7 s per short phrase,
+Hermes chat ~4-5 s, piper ~0.1 s. `medium` is ~7-8 s with no accuracy gain on
+short Greek commands -> do not upsize STT without a GPU. The model loads once
+at container start and stays in RAM while the container runs.
+
+## Validating a voice turn end to end
+Prefer an action with an observable side effect (turn on a named light, then check
+its state) over log inspection: it proves mic -> STT -> agent -> tool call even
+when the spoken reply is silent. Capture may end with `reason=max_duration` in a
+noisy room; raise `SPEECH_THRESHOLD` rather than assuming the VAD is broken.
+
+## Docs discipline
+Entry points that must stay in sync with any setting change: `README.md`,
+`INSTALL.md`, `firmware/README.md`, `deploy/docker-compose.yml`. Update them in
+the same change as the tuning value (OUTPUT_SAMPLE_RATE, whisper model, piper
+length-scale) - a stale INSTALL.md is worse than none, because the next agent
+follows it blindly. Firmware `secrets.yaml` stays gitignored; ship
+`firmware/secrets.example.yaml`.

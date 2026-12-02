@@ -36,6 +36,19 @@ Collect from the user (ask, do not assume):
 
 If tests fail, stop and report the failure. Do not continue.
 
+## 2b. Adopt the Hermes skill
+
+The repo ships the operational skill in `skill/hermes-voice-satellite/`. Install
+it into your skills directory so future sessions load it automatically:
+
+    mkdir -p ~/.hermes/skills/devops
+    cp -r skill/hermes-voice-satellite ~/.hermes/skills/devops/
+
+(If a `hermes` CLI with a skill install command is available, prefer
+`hermes skills install ./skill/hermes-voice-satellite`.) Verify with
+`skills_list` / a new session: `hermes-voice-satellite` must appear under
+`devops`. If an older copy exists, replace it, do not merge by hand.
+
 ## 3. Start STT and TTS
 
 If the user already runs Wyoming whisper/piper, skip this. Otherwise use
