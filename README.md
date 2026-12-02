@@ -1,163 +1,212 @@
 # hermes-voice-satellite
 
-Direct ESPHome native API voice-satellite bridge to local Wyoming STT/TTS and the Hermes OpenAI-compatible HTTP API — with **no Home Assistant dependency** in the audio or conversation loop.
+**Give your ESPHome voice satellite a brain: talk to Hermes directly over the ESPHome native API. No Home Assistant in the audio or conversation loop.**
 
-## Quickstart
+`hermes-voice-satellite` is a small, focused `asyncio` bridge that turns a
+Home Assistant Voice PE (or any ESPHome voice satellite) into a plain
+microphone and speaker endpoint for a Hermes agent:
+
+- microphone audio streams in over the ESPHome native API
+- local RMS-based voice activity detection decides when you stopped speaking
+- a Wyoming STT server (whisper / faster-whisper) transcribes it
+- the transcript goes to the Hermes OpenAI-compatible HTTP API
+- the reply is synthesized by a Wyoming TTS server (piper) and streamed back
+  to the satellite speaker as paced raw PCM
+
+Everything runs as one process, one active turn at a time, with no Home
+Assistant dependency.
+
+```
+ You ──🎤──> ESPHome satellite ──native API──> hermes-voice-satellite
+                                                    │  ├─> Wyoming STT (whisper / faster-whisper)
+                                                    │  ├─> Hermes API (/v1/chat/completions)
+                                                    │  └─> Wyoming TTS (piper)
+ You <──🔊── ESPHome satellite <──native API─────────┘
+```
+
+## Highlights
+
+- **No Home Assistant** in the audio or conversation path.
+- **Direct ESPHome native API** via `aioesphomeapi` (Noise PSK or legacy password).
+- **Local VAD**: bounded RMS silence/max-duration endpointing with odd-byte frame alignment.
+- **Stateless Hermes turns**: one `POST /v1/chat/completions` per utterance, UTF-8 safe (Greek included).
+- **Clean playback**: absolute-deadline pacing with a 100 ms prefill, so the device buffer neither starves nor overflows.
+- **Resilient**: exponential reconnect backoff, graceful shutdown, sanitized single-line JSON logs.
+- **Configurable**: TOML file plus environment overrides; secrets are environment-only.
+- **Tested**: 156 mocked unit tests, no live hardware needed.
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `src/hermes_voice_satellite/` | the service (satellite client, VAD, pipeline, Wyoming/HTTP clients, config) |
+| `firmware/` | custom ESPHome config for the Voice PE + build/flash/recovery docs |
+| `deploy/` | compose file for local faster-whisper STT + piper TTS, systemd unit |
+| `skill/hermes-voice-satellite/` | adoptable Hermes skill (operational knowledge, pitfalls, log helper) |
+| `INSTALL.md` | step-by-step setup written for a Hermes agent to execute |
+| `scripts/check_satellite.py` | preflight check of the satellite's capabilities |
+
+## Quick start
 
 Prerequisites:
 
 - Python 3.11+
-- A Wyoming **whisper** (STT) and **piper** (TTS) server reachable over TCP
-- A **Hermes API server** (OpenAI-compatible, e.g. `http://127.0.0.1:8642/v1`) plus its Bearer key
-- An ESPHome voice satellite whose firmware exposes `VOICE_ASSISTANT | API_AUDIO | SPEAKER` (the `speaker:` component matters — see below)
+- A Wyoming **STT** (whisper / faster-whisper) and **TTS** (piper) server reachable over TCP
+- A **Hermes API server** (OpenAI-compatible, e.g. `http://127.0.0.1:8642/v1`) and its Bearer key
+- An ESPHome voice satellite whose firmware exposes
+  `VOICE_ASSISTANT | API_AUDIO | SPEAKER` (the `speaker:` component matters, see below)
 
-1. Install:
+```bash
+git clone https://github.com/pank85/hermes-voice-satellite
+cd hermes-voice-satellite
 
-   ```bash
-   git clone <your-repo-url> hermes-voice-satellite
-   cd hermes-voice-satellite
-   python3 -m venv .venv
-   .venv/bin/pip install -e ".[test]"
-   ```
+python3 -m venv .venv
+.venv/bin/pip install -e ".[test]"
 
-2. Check the satellite before anything else (the firmware capability check is the most common blocker):
+# 1. Preflight: does the satellite firmware expose what we need?
+export SATELLITE_HOST=192.0.2.10
+export SATELLITE_NOISE_PSK='<base64 psk from the device config>'
+.venv/bin/python scripts/check_satellite.py    # exit 0 = ready
 
-   ```bash
-   export SATELLITE_HOST=192.0.2.10
-   export SATELLITE_NOISE_PSK='<base64 psk>'   # api: encryption: key: from the device config
-   .venv/bin/python scripts/check_satellite.py
-   ```
+# 2. Configure
+cp .env.example .env            # fill in hosts and keys
+cp satellite.example.toml satellite.toml
 
-   Exit `0` means all required features are present. Exit `1` prints exactly which features are missing.
+# 3. Run
+set -a; . ./.env; set +a
+.venv/bin/hermes-voice-satellite --config satellite.toml
+```
 
-3. Configure: copy `.env.example` and `satellite.example.toml`, fill in your hosts, and export the secrets in your shell (see [Configuration](#configuration)).
+Then trigger the device wake word, speak, and pause. The reply plays through
+the satellite speaker.
 
-4. Run:
+## Firmware matters
 
-   ```bash
-   .venv/bin/hermes-voice-satellite --config satellite.toml
-   ```
+> **Stock firmware warning**: the Home Assistant Voice Preview Edition stock
+> firmware (verified on ESPHome `2026.6.0`) advertises `VOICE_ASSISTANT`,
+> `API_AUDIO`, `ANNOUNCE` and `MULTI_CHANNEL_AUDIO` but **not** `SPEAKER`. This
+> service rejects it by design (`UnsupportedDeviceError`). Flash a config with
+> a direct `speaker:` component, or stay on Home Assistant's own
+> `media_player`-based assist pipeline.
 
-5. Talk: trigger the device wake word, speak, and pause. The reply plays through the satellite speaker.
-
-> **Stock firmware warning**: the Home Assistant Voice Preview Edition stock firmware (verified on ESPHome `2026.6.0`) advertises `VOICE_ASSISTANT`, `API_AUDIO`, `ANNOUNCE` and `MULTI_CHANNEL_AUDIO` but **not** `SPEAKER`. It will be rejected by this service. Flash a config with a direct `speaker:` component, or use Home Assistant's own `media_player`-based assist pipeline instead.
-
-> **Voice PE owners**: `firmware/` contains a ready custom ESPHome config for the Voice PE plus full build/flash/recovery instructions (`firmware/README.md`). With that firmware, run the service with `OUTPUT_SAMPLE_RATE=48000` to match the speaker chain.
-
-> **Agent-driven install**: `INSTALL.md` is written for a Hermes agent to execute step by step (checks, STT/TTS containers, verification, common failures). `deploy/docker-compose.yml` brings up local faster-whisper STT and piper TTS.
+`firmware/` ships a ready-to-build Voice PE config (mic stream fixed to mono,
+output routed through the announcement resampling speaker that the wake sounds
+use) plus full build/flash/recovery instructions in
+[`firmware/README.md`](firmware/README.md). With that firmware run the service
+with `OUTPUT_SAMPLE_RATE=48000`.
 
 ## Architecture
 
-One Python 3.11+ `asyncio` process owns one ESPHome native API connection (`aioesphomeapi`) and serializes one active voice turn at a time:
+One `asyncio` process owns one ESPHome native API connection and serializes one
+voice turn at a time:
 
 ```text
 ESPHome satellite mic (16 kHz, 16-bit LE mono PCM)
   -> ESPHome native API (subscribe_voice_assistant with API_AUDIO)
-  -> Local bounded RMS silence/max-duration endpointing (VAD)
-  -> Wyoming whisper STT (isolated TCP connection per turn)
+  -> Local bounded RMS silence / max-duration endpointing (VAD)
+  -> Wyoming STT (isolated TCP connection per turn)
   -> Hermes OpenAI-compatible HTTP API (POST /v1/chat/completions, stream=false)
-  -> Wyoming piper TTS (isolated TCP connection per turn, resampled to OUTPUT_SAMPLE_RATE)
-  -> ESPHome native API speaker (TTS_STREAM_START -> paced 1024 B raw PCM chunks -> TTS_STREAM_END)
+  -> Wyoming TTS (isolated TCP connection per turn, resampled to OUTPUT_SAMPLE_RATE)
+  -> ESPHome native API speaker (TTS_STREAM_START -> paced 1024 B raw PCM -> TTS_STREAM_END)
 ```
 
-### MVP Scope and Non-Goals
+### Scope and non-goals
 
-- **Included**: single-satellite ESPHome native API client, optional Noise PSK / API password from environment, local RMS silence endpointing with odd-byte frame alignment and bounded capture buffers, stateless single-turn Hermes chat completion, Greek UTF-8 transcript/reply preservation, resampled paced raw-PCM playback, exponential reconnect backoff, sanitized single-line JSON logs, TOML + environment configuration, and mocked unit tests.
-- **Out of scope**: Home Assistant integration/routing, HTTP audio hosting or `media_player` URL playback fallback, spawning a Hermes subprocess, LED ring animations, barge-in, echo cancellation, multi-satellite management, and persistent conversation storage.
+**Included**: single-satellite native API client, optional Noise PSK / API
+password from the environment, local RMS endpointing with frame alignment and
+bounded buffers, stateless single-turn Hermes completion, Greek UTF-8
+preservation, resampled paced raw-PCM playback, reconnect backoff, sanitized
+JSON logs, TOML + environment configuration, mocked unit tests.
 
-## Supported Environment and Tested Versions
+**Out of scope**: Home Assistant integration/routing, HTTP audio hosting or
+`media_player` URL fallback, spawning a Hermes subprocess, LED ring animations,
+barge-in, echo cancellation, multi-satellite management, persistent
+conversation storage.
 
-- **Python**: `>= 3.11` (tested with Python `3.12.3`; `audioop-lts>=0.2.1` is automatically pulled in on Python `>= 3.13`).
-- **Runtime dependency ranges** (declared in `pyproject.toml`):
-  - `aioesphomeapi>=25.0` (tested with `46.33.0`)
-  - `wyoming>=1.5` (tested with `1.12.0`)
-  - `httpx>=0.27` (tested with `0.29.0`)
-  - `audioop-lts>=0.2.1` (Python `>= 3.13` only)
-- **Test dependencies**: `pytest>=8.0` (tested `9.2.0`), `pytest-asyncio>=0.23` (tested `1.5.0`).
+## Supported environment
 
-### Device Firmware Requirements and Native Playback Limitations
+| Component | Requirement | Tested with |
+| --- | --- | --- |
+| Python | `>= 3.11` (`audioop-lts` pulled in on `>= 3.13`) | 3.12.3 |
+| `aioesphomeapi` | `>= 25.0` | 46.33.0 |
+| `wyoming` | `>= 1.5` | 1.12.0 |
+| `httpx` | `>= 0.27` | 0.29.0 |
+| `pytest` (tests) | `>= 8.0` | 9.2.0 |
+| `pytest-asyncio` (tests) | `>= 0.23` | 1.5.0 |
 
-This service connects directly over the ESPHome native API and verifies capabilities from `device_info()` (and `device_capabilities_compat()` on API `>= 1.15`) immediately after login:
+### Device firmware requirements
 
-1. **Required `VoiceAssistantFeature` flags**:
-   - `VOICE_ASSISTANT`
-   - `API_AUDIO` (audio streamed over the native API connection, port `0`)
-   - `SPEAKER` (direct ESPHome `speaker:` component accepting raw PCM via `send_voice_assistant_audio`)
-2. **Onboard wake word & mic format**:
-   - The satellite firmware is expected to run onboard wake-word detection (e.g. `micro_wake_word`) and stream raw signed 16-bit little-endian mono PCM at `16000 Hz`.
-   - WAV headers and multi-channel (`data2`) streams are rejected instead of being mislabelled as mono PCM.
-3. **Native playback limitation (`SPEAKER` vs `media_player`)**:
-   - Firmware configured with `media_player:` only (advertising `VOICE_ASSISTANT | API_AUDIO` **without** `SPEAKER`) expects an HTTP URL in `VOICE_ASSISTANT_TTS_END` rather than raw native PCM chunks.
-   - When `SPEAKER` (or `VOICE_ASSISTANT` / `API_AUDIO`) is absent, `hermes-voice-satellite` disconnects cleanly and exits with an actionable compatibility error (`UnsupportedDeviceError`) instead of failing silently or adding an out-of-scope HTTP audio server.
-   - Output audio is resampled to `OUTPUT_SAMPLE_RATE` (default `16000 Hz`), capped at 120 seconds, and streamed in bounded `1024`-byte raw PCM frames paced in real time between `VOICE_ASSISTANT_TTS_STREAM_START` and `VOICE_ASSISTANT_TTS_STREAM_END`.
+Capabilities are verified from `device_info()` (and
+`device_capabilities_compat()` on API `>= 1.15`) right after login:
 
-## Installation
+1. **Required `VoiceAssistantFeature` flags**: `VOICE_ASSISTANT`, `API_AUDIO`
+   (audio over the native connection, port `0`), `SPEAKER` (a direct ESPHome
+   `speaker:` component accepting raw PCM).
+2. **Wake word + mic format**: onboard wake-word detection (e.g.
+   `micro_wake_word`) streaming raw signed 16-bit little-endian mono PCM at
+   16000 Hz. WAV headers and multi-channel (`data2`) streams are rejected
+   rather than mislabelled as mono.
+3. **Playback**: output is resampled to `OUTPUT_SAMPLE_RATE` (default 16000 Hz),
+   capped at 120 s, and streamed as bounded 1024-byte frames paced in real time
+   between `TTS_STREAM_START` and `TTS_STREAM_END`. Firmware with only
+   `media_player:` expects an HTTP URL instead; it is rejected explicitly
+   instead of silently failing or adding an out-of-scope HTTP audio server.
 
-Create a virtual environment and install the package (with test extras for local verification):
+## Running tests
+
+All unit tests mock the ESPHome `APIClient`
+(`create_autospec(..., spec_set=True)`), Wyoming clients, clocks and HTTP
+transport. No live satellite, whisper, piper or Hermes server is required.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[test]"
-```
-
-## Running Tests
-
-All unit tests mock the ESPHome `APIClient` (using `create_autospec(..., spec_set=True)`), Wyoming clients, timers/clocks, and HTTP transport. No live satellite, whisper, piper, or Hermes server is required.
-
-```bash
-# Run targeted Task 3 runtime/pipeline/CLI tests
+.venv/bin/python -m pytest                                      # full suite
 .venv/bin/python -m pytest tests/test_pipeline.py tests/test_satellite.py tests/test_cli.py
-
-# Run the full test suite
-.venv/bin/python -m pytest
 ```
 
-> **Note**: Passing mocked unit tests verifies protocol state transitions, public `aioesphomeapi` signatures, VAD, pacing, reconnect, and shutdown logic. They do **not** prove compatibility with a specific physical satellite firmware build; see [Manual Hardware Smoke Test](#manual-hardware-smoke-test-optional) below.
+> Passing mocked tests verifies protocol state transitions, public
+> `aioesphomeapi` signatures, VAD, pacing, reconnect and shutdown logic. It does
+> **not** prove compatibility with a specific physical firmware build - see
+> [Manual hardware smoke test](#manual-hardware-smoke-test-optional).
 
 ## Configuration
 
-Configuration precedence is strictly:
+Precedence is strictly:
 
 ```text
 built-in defaults  <  optional TOML file (--config)  <  environment variables
 ```
 
-- There is **no** implicit `.env` file loading.
-- **Secrets are environment-only**: `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`, and `SATELLITE_PASSWORD` are rejected if placed in TOML.
+- There is **no** implicit `.env` loading.
+- **Secrets are environment-only**: `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`,
+  `SATELLITE_PASSWORD` are rejected inside TOML.
 - Unknown TOML sections or keys are rejected with sanitized, value-free errors.
-- STT/TTS URIs allow only `tcp://host:port`; Hermes base URL allows only `http://` or `https://` without embedded credentials.
+- STT/TTS URIs accept only `tcp://host:port`; the Hermes base URL only
+  `http://` or `https://` without embedded credentials.
 
-### Settings Reference
+### Settings reference
 
-| Setting field | Environment variable | TOML key | Default | Validation / notes |
+| Setting | Environment | TOML | Default | Notes |
 | --- | --- | --- | --- | --- |
-| `satellite_host` | `SATELLITE_HOST` | `[satellite].host` | *(required)* | Hostname or IP; no built-in device IP |
-| `satellite_port` | `SATELLITE_PORT` | `[satellite].port` | `6053` | Integer `1..65535` |
-| `satellite_noise_psk` | `SATELLITE_NOISE_PSK` | *(env only)* | `None` | Optional ESPHome Noise PSK (excluded from repr/logs) |
-| `satellite_password` | `SATELLITE_PASSWORD` | *(env only)* | `None` | Optional legacy API password (excluded from repr/logs) |
-| `stt_uri` | `STT_URI` | `[stt].uri` | `tcp://172.16.0.50:10300` | `tcp://` URI with explicit port |
-| `hermes_base_url` | `HERMES_BASE_URL` | `[hermes].base_url` | `http://127.0.0.1:8642/v1` | `http://` or `https://`; `/chat/completions` appended once |
-| `hermes_model` | `HERMES_MODEL` | `[hermes].model` | `hermes-agent` | Non-empty model identifier |
-| `hermes_api_key` | `API_SERVER_KEY` | *(env only)* | *(required)* | Bearer token for Hermes (excluded from repr/logs) |
-| `tts_uri` | `TTS_URI` | `[tts].uri` | `tcp://172.16.0.50:10200` | `tcp://` URI with explicit port |
-| `tts_voice` | `TTS_VOICE` | `[tts].voice` | `el_GR-rapunzelina-medium` | Configured Piper voice name |
-| `request_timeout` | `REQUEST_TIMEOUT` | `[service].request_timeout` | `60.0` | Finite positive seconds |
-| `max_capture_seconds` | `MAX_CAPTURE_SECONDS` | `[service].max_capture_seconds` | `30.0` | Finite positive seconds |
-| `silence_seconds` | `SILENCE_SECONDS` | `[service].silence_seconds` | `0.8` | Finite positive seconds after detected speech |
-| `speech_threshold` | `SPEECH_THRESHOLD` | `[service].speech_threshold` | `500` | Integer RMS energy `1..32767` |
-| `output_sample_rate` | `OUTPUT_SAMPLE_RATE` | `[service].output_sample_rate` | `16000` | One of `8000, 16000, 22050, 24000, 44100, 48000` |
-| `reconnect_initial` | `RECONNECT_INITIAL` | `[service].reconnect_initial` | `1.0` | Finite positive seconds |
-| `reconnect_max` | `RECONNECT_MAX` | `[service].reconnect_max` | `30.0` | Finite positive seconds, `>= reconnect_initial` |
-| `log_level` | `LOG_LEVEL` | `[service].log_level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+| `satellite_host` | `SATELLITE_HOST` | `[satellite].host` | *(required)* | hostname or IP |
+| `satellite_port` | `SATELLITE_PORT` | `[satellite].port` | `6053` | `1..65535` |
+| `satellite_noise_psk` | `SATELLITE_NOISE_PSK` | *(env only)* | `None` | ESPHome Noise PSK, never logged |
+| `satellite_password` | `SATELLITE_PASSWORD` | *(env only)* | `None` | legacy API password, never logged |
+| `stt_uri` | `STT_URI` | `[stt].uri` | `tcp://172.16.0.50:10300` | `tcp://` with explicit port |
+| `tts_uri` | `TTS_URI` | `[tts].uri` | `tcp://172.16.0.50:10200` | `tcp://` with explicit port |
+| `tts_voice` | `TTS_VOICE` | `[tts].voice` | `el_GR-rapunzelina-medium` | Piper voice name |
+| `hermes_base_url` | `HERMES_BASE_URL` | `[hermes].base_url` | `http://127.0.0.1:8642/v1` | `/chat/completions` appended once |
+| `hermes_model` | `HERMES_MODEL` | `[hermes].model` | `hermes-agent` | non-empty |
+| `hermes_api_key` | `API_SERVER_KEY` | *(env only)* | *(required)* | Bearer token, never logged |
+| `request_timeout` | `REQUEST_TIMEOUT` | `[service].request_timeout` | `60.0` | positive seconds |
+| `max_capture_seconds` | `MAX_CAPTURE_SECONDS` | `[service].max_capture_seconds` | `30.0` | positive seconds |
+| `silence_seconds` | `SILENCE_SECONDS` | `[service].silence_seconds` | `0.8` | silence after speech |
+| `speech_threshold` | `SPEECH_THRESHOLD` | `[service].speech_threshold` | `500` | RMS `1..32767` |
+| `output_sample_rate` | `OUTPUT_SAMPLE_RATE` | `[service].output_sample_rate` | `16000` | `8000/16000/22050/24000/44100/48000` |
+| `reconnect_initial` | `RECONNECT_INITIAL` | `[service].reconnect_initial` | `1.0` | positive seconds |
+| `reconnect_max` | `RECONNECT_MAX` | `[service].reconnect_max` | `30.0` | `>= reconnect_initial` |
+| `log_level` | `LOG_LEVEL` | `[service].log_level` | `INFO` | `DEBUG..CRITICAL` |
 
-### Hermes Loopback vs Remote URL
-
-- **Default (`http://127.0.0.1:8642/v1`)**: targets a Hermes API server running on the same host as this bridge.
-- **Remote deployment example (`http://172.16.0.50:8642/v1`)**: set `HERMES_BASE_URL` or `[hermes].base_url` when Hermes runs on another LAN host.
-
-### Non-Secret TOML Example
-
-Save non-secret configuration as e.g. `satellite.toml` (never place `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`, or `SATELLITE_PASSWORD` in this file):
+### Example TOML (non-secret)
 
 ```toml
 [satellite]
@@ -165,60 +214,59 @@ host = "192.0.2.10"
 port = 6053
 
 [stt]
-uri = "tcp://172.16.0.50:10300"
-
-[hermes]
-# Default is "http://127.0.0.1:8642/v1"; set a remote LAN host if Hermes runs elsewhere:
-base_url = "http://172.16.0.50:8642/v1"
-model = "hermes-agent"
+uri = "tcp://192.0.2.20:10300"
 
 [tts]
-uri = "tcp://172.16.0.50:10200"
+uri = "tcp://192.0.2.20:10200"
 voice = "el_GR-rapunzelina-medium"
 
+[hermes]
+# loopback by default; set a LAN host if Hermes runs elsewhere
+base_url = "http://127.0.0.1:8642/v1"
+model = "hermes-agent"
+
 [service]
-request_timeout = 60.0
-max_capture_seconds = 30.0
 silence_seconds = 0.8
 speech_threshold = 500
-output_sample_rate = 16000
-reconnect_initial = 1.0
-reconnect_max = 30.0
+output_sample_rate = 48000     # match the satellite speaker chain
 log_level = "INFO"
 ```
 
-## Running the Service
-
-Verify CLI help via either the installed console script or the Python module entrypoint:
-
-```bash
-.venv/bin/hermes-voice-satellite --help
-.venv/bin/python -m hermes_voice_satellite --help
-```
-
-Export secrets in the environment (placeholders shown below) and launch with `--config`:
+## Running the service
 
 ```bash
 export API_SERVER_KEY="<your-hermes-api-key>"
-export SATELLITE_NOISE_PSK="<optional-base64-esphome-noise-psk>"
+export SATELLITE_NOISE_PSK="<optional-esphome-noise-psk>"
 # export SATELLITE_PASSWORD="<optional-legacy-esphome-password>"
 
 .venv/bin/hermes-voice-satellite --config satellite.toml
+# or purely from environment variables:
+SATELLITE_HOST=<ip> .venv/bin/python -m hermes_voice_satellite
 ```
 
-Or run purely from environment variables without a TOML file:
+`SIGINT`/`SIGTERM` shuts down gracefully: active capture/pipeline/playback
+tasks are cancelled and awaited, the voice-assistant subscription is
+unsubscribed once, the API connection is closed and the HTTP client is closed.
+
+### Local STT/TTS containers
+
+`deploy/docker-compose.yml` runs faster-whisper (Wyoming, port 10300) and
+piper (port 10200):
 
 ```bash
-export SATELLITE_HOST="<your-satellite-ip-or-hostname>"
-export API_SERVER_KEY="<your-hermes-api-key>"
-.venv/bin/python -m hermes_voice_satellite
+docker build -t local/wyoming-faster-whisper deploy/faster-whisper
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
-Send `SIGINT` (Ctrl-C) or `SIGTERM` for graceful shutdown: active capture/pipeline/playback tasks are cancelled and awaited, the voice-assistant subscription is unsubscribed once, the ESPHome API connection is disconnected, and the HTTP client is closed.
+The whisper model loads once at container start and stays in RAM. On a
+4-core CPU without GPU, `small` is the sweet spot (~2.7 s per short phrase);
+`medium` is ~3x slower with little accuracy gain on short Greek commands.
 
-### Running as a systemd service (optional)
+### systemd (optional)
 
-`deploy/hermes-voice-satellite.service` is a ready-to-adapt unit. It expects the repo at `/opt/hermes-voice-satellite`, a venv there, `satellite.toml` for non-secret settings, and an `EnvironmentFile` holding the secrets:
+`deploy/hermes-voice-satellite.service` is a ready-to-adapt unit. It expects
+the repo at `/opt/hermes-voice-satellite`, a venv there, `satellite.toml` for
+non-secret settings and an `EnvironmentFile` with the secrets:
 
 ```bash
 sudo cp deploy/hermes-voice-satellite.service /etc/systemd/system/
@@ -229,24 +277,49 @@ journalctl -u hermes-voice-satellite -f
 
 ### Logging
 
-Logs are emitted to `stderr` as single-line JSON objects containing only allowlisted operational metadata (`timestamp`, `level`, `logger`, `event`, `stage`, `attempt`, `delay_seconds`, `state`, `reason`, `error_type`, `generation`, `sample_rate`, `chunk_count`, `expected`, `missing_features`, `host`, `port`). Transcripts, chat replies, audio bytes, HTTP response bodies, and secrets are never logged.
+Logs go to `stderr` as single-line JSON with allowlisted operational metadata
+only (`timestamp`, `level`, `logger`, `event`, `stage`, `attempt`,
+`delay_seconds`, `state`, `reason`, `error_type`, `generation`, `sample_rate`,
+`chunk_count`, `expected`, `missing_features`, `host`, `port`). Transcripts,
+replies, audio bytes, HTTP bodies and secrets are never logged.
 
-## Manual Hardware Smoke Test (Optional)
+## Manual hardware smoke test (optional)
 
-Hardware verification requires a real configured ESPHome satellite and live Wyoming/Hermes services and is intentionally outside automated unit tests:
-
-1. Ensure no other native API voice-assistant client (such as Home Assistant) is subscribed to the satellite.
-2. Start `hermes-voice-satellite` with your device host and secrets exported.
-3. Confirm a `satellite_connected` JSON log event (and no `unsupported_device` error).
-4. Trigger the device's onboard wake word, speak a short phrase (e.g., Greek or English), and pause until local VAD finalizes capture.
-5. Verify audible playback from the satellite speaker at natural pitch/speed and confirm a clean second turn works after playback completes.
+1. Ensure no other native voice-assistant client (e.g. Home Assistant) is
+   subscribed to the satellite.
+2. Start the service with your device host and secrets exported.
+3. Confirm a `satellite_connected` log event and no `unsupported_device` error.
+4. Trigger the wake word, speak a short phrase and pause until the VAD
+   finalizes capture.
+5. Verify audible playback at natural pitch/speed, then a clean second turn.
 
 ## Troubleshooting
 
-- **Occupied native voice subscription / Home Assistant client conflict**: ESPHome's `voice_assistant` component only supports one active voice-assistant subscriber at a time. If Home Assistant (or another process) is connected to the satellite, disable or disconnect that client from the satellite before running `hermes-voice-satellite`.
-- **API Noise PSK / password errors (`InvalidEncryptionKeyAPIError`, `RequiresEncryptionAPIError`, `InvalidAuthAPIError`)**: Confirm `SATELLITE_NOISE_PSK` matches the device's `api: encryption: key:` (base64 32-byte key) or `SATELLITE_PASSWORD` matches its API password. Keep secrets strictly in environment variables.
-- **Native audio / speaker feature mismatch (`Compatibility error: Satellite firmware lacks required native voice-assistant features: ...`)**: Your firmware must expose `VOICE_ASSISTANT`, `API_AUDIO`, and `SPEAKER` (an ESPHome `voice_assistant` configured with a direct `speaker:`). Firmwares that only expose `media_player:` without `SPEAKER` cannot receive raw PCM over `send_voice_assistant_audio` and are explicitly rejected rather than falling back to HTTP playback.
-- **Wyoming whisper / piper reachability or unknown voice**: Verify `STT_URI` and `TTS_URI` (`tcp://host:port`) are reachable from the host running this service, and verify `TTS_VOICE` (default `el_GR-rapunzelina-medium`) is installed on your Piper server. Stage failures emit a sanitized `VOICE_ASSISTANT_ERROR` + `RUN_END` without disconnecting the satellite.
-- **Wrong speaker pitch or playback speed (`OUTPUT_SAMPLE_RATE`)**: Piper commonly synthesizes at `22050 Hz`; this service resamples to `OUTPUT_SAMPLE_RATE` (default `16000 Hz`). Set `OUTPUT_SAMPLE_RATE` to match the sample rate configured on your ESPHome `speaker:` component.
-- **Hermes authentication or timeouts**: Verify `API_SERVER_KEY` is accepted by the Hermes server at `HERMES_BASE_URL` (remember default is loopback `http://127.0.0.1:8642/v1`, while a LAN host like `http://172.16.0.50:8642/v1` must be configured explicitly). Increase `REQUEST_TIMEOUT` if cold model inference exceeds 60 seconds.
-- **Local VAD cuts off too early or never triggers**: Raise `SPEECH_THRESHOLD` (e.g., `800`–`1500`) in noisy rooms if background noise prevents silence detection, or lower it (e.g., `200`–`400`) for quiet microphones. Adjust `SILENCE_SECONDS` (default `0.8`) for longer pauses between words, and `MAX_CAPTURE_SECONDS` (default `30.0`) to bound maximum turn duration.
+- **Voice subscription occupied / Home Assistant conflict**: the ESPHome
+  `voice_assistant` supports only one active subscriber. Disconnect HA or any
+  other client first.
+- **PSK/password errors** (`InvalidEncryptionKeyAPIError`,
+  `RequiresEncryptionAPIError`, `InvalidAuthAPIError`): check
+  `SATELLITE_NOISE_PSK` against the device's `api: encryption: key:`, or
+  `SATELLITE_PASSWORD` against its API password. Keep secrets in the environment.
+- **Missing native features**: the firmware must expose `VOICE_ASSISTANT`,
+  `API_AUDIO` and `SPEAKER` (a `voice_assistant` with a direct `speaker:`).
+  `media_player`-only firmware is rejected explicitly.
+- **Chipmunk / fast-forward audio**: `OUTPUT_SAMPLE_RATE` does not match the
+  satellite speaker chain. Voice PE firmware in this repo wants `48000`.
+- **Choppy audio with gaps**: the stream is being paced wrong or the device
+  buffer overflows - keep the absolute-deadline pacing, do not hand-pace with
+  a margin above 1.
+- **STT/piper unreachable or unknown voice**: verify `STT_URI`, `TTS_URI` and
+  that `TTS_VOICE` is installed on the Piper server.
+- **Hermes auth or timeouts**: verify `API_SERVER_KEY` against
+  `HERMES_BASE_URL`; raise `REQUEST_TIMEOUT` for cold model inference.
+- **VAD cuts too early / never triggers**: raise `SPEECH_THRESHOLD`
+  (800-1500) in noisy rooms, lower it (200-400) for quiet mics; tune
+  `SILENCE_SECONDS` and `MAX_CAPTURE_SECONDS`.
+
+## Documentation
+
+- [`INSTALL.md`](INSTALL.md) - agent-driven installation (checks, containers, verification)
+- [`firmware/README.md`](firmware/README.md) - Voice PE firmware build, flash and recovery
+- [`skill/hermes-voice-satellite/`](skill/hermes-voice-satellite/) - adoptable Hermes skill with operational pitfalls
