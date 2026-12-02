@@ -56,6 +56,13 @@ def create_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/v1/models")
+    async def models() -> dict[str, Any]:
+        return {
+            "object": "list",
+            "data": [{"id": "piper", "object": "model", "owned_by": "local"}],
+        }
+
     @app.post("/v1/audio/speech")
     async def speech(body: dict[str, Any]) -> Response:
         text = body.get("input")

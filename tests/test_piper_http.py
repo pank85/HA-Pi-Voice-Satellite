@@ -26,6 +26,7 @@ def test_healthz_and_speech(monkeypatch):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             assert (await client.get("/healthz")).json() == {"status": "ok"}
+            assert (await client.get("/v1/models")).json()["data"][0]["id"] == "piper"
             resp = await client.post(
                 "/v1/audio/speech",
                 json={"model": "tts-model", "input": "Γεια", "voice": "el_GR-joy-medium"},
