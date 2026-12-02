@@ -42,6 +42,8 @@ Prerequisites:
 
 > **Stock firmware warning**: the Home Assistant Voice Preview Edition stock firmware (verified on ESPHome `2026.6.0`) advertises `VOICE_ASSISTANT`, `API_AUDIO`, `ANNOUNCE` and `MULTI_CHANNEL_AUDIO` but **not** `SPEAKER`. It will be rejected by this service. Flash a config with a direct `speaker:` component, or use Home Assistant's own `media_player`-based assist pipeline instead.
 
+> **Voice PE owners**: `firmware/` contains a ready custom ESPHome config for the Voice PE plus full build/flash/recovery instructions (`firmware/README.md`). With that firmware, run the service with `OUTPUT_SAMPLE_RATE=48000` to match the speaker chain.
+
 ## Architecture
 
 One Python 3.11+ `asyncio` process owns one ESPHome native API connection (`aioesphomeapi`) and serializes one active voice turn at a time:

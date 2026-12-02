@@ -32,6 +32,7 @@ from hermes_voice_satellite.pipeline import ConversationPipeline
 from hermes_voice_satellite.satellite import (
     LOGGER_NAME,
     PLAYBACK_CHUNK_BYTES,
+    PLAYBACK_PACE_MARGIN,
     REQUIRED_VOICE_FEATURES,
     SatelliteService,
     SatelliteState,
@@ -257,7 +258,7 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
     assert all(len(c) <= PLAYBACK_CHUNK_BYTES for c in harness.audio_chunks)
     assert len(harness.audio_chunks) == 3
     assert b"".join(harness.audio_chunks) == tts_audio
-    assert pytest.approx(sum(clock.sleeps), rel=1e-3) == 0.08
+    assert pytest.approx(sum(clock.sleeps), rel=1e-3) == 0.08 * PLAYBACK_PACE_MARGIN
 
     stop_event.set()
     await run_task

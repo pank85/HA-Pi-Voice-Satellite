@@ -1,0 +1,2 @@
+c16a4d0 Support wake word audio (#653)
+device: home-assistant-voice-0a8044 (esp32-s3-devkitc-1), running ESPHome 2026.6.0

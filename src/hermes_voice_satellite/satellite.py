@@ -46,6 +46,7 @@ DEFAULT_FRAME_SIZE = DEFAULT_SAMPLE_WIDTH * DEFAULT_CHANNELS
 DEFAULT_BYTES_PER_SECOND = DEFAULT_SAMPLE_RATE * DEFAULT_FRAME_SIZE
 VAD_FRAME_BYTES = 640  # 20 ms at 16000 Hz, 16-bit mono
 PLAYBACK_CHUNK_BYTES = 1024  # 32 ms at 16000 Hz, 16-bit mono
+PLAYBACK_PACE_MARGIN = 1.05  # send 5% slower than realtime to avoid overrunning the device buffer
 _DISCONNECT_TIMEOUT_SECONDS = 2.0
 
 REQUIRED_VOICE_FEATURES = (
@@ -1204,7 +1205,9 @@ class SatelliteService:
 
             chunk_duration = len(chunk) / bytes_per_second
             elapsed = max(0.0, self._monotonic() - chunk_start)
-            remaining = chunk_duration - elapsed
+            # Slight margin: the satellite speaker buffer is small and an
+            # exactly-realtime pace overruns it on jitter, dropping audio.
+            remaining = chunk_duration * PLAYBACK_PACE_MARGIN - elapsed
             if remaining > 0.0:
                 await self._sleep(remaining)
 

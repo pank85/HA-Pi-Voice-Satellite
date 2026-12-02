@@ -5,3 +5,7 @@ __pycache__/
 .env
 *.wav
 .orchestration/
+firmware/.venv/
+firmware/secrets.yaml
+firmware/.esphome/
+satellite.toml
