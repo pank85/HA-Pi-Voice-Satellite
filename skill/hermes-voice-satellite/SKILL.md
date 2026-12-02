@@ -73,6 +73,11 @@ satellite speaker. No Home Assistant in the audio or conversation loop.
 ## Service config gotchas
 - Secrets are env-only: `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`,
   `SATELLITE_PASSWORD`; TOML rejects them.
+- STT/TTS default to loopback (`tcp://127.0.0.1:10300/10200`). If the Wyoming
+  containers publish only on a specific host IP, loopback is refused - either
+  publish them on `127.0.0.1:<port>:<port>` or set `STT_URI`/`TTS_URI`
+  explicitly. Do not put a personal LAN IP in docs or examples; use
+  placeholders.
 - The Hermes API server returns 401 without the Bearer key (that is healthy).
 - Logs are JSON on stderr; `LOG_LEVEL=DEBUG` for detail.
 - Whisper/piper containers must be up; default Greek voice
