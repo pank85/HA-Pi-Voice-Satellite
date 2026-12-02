@@ -72,7 +72,24 @@ satellite speaker. No Home Assistant in the audio or conversation loop.
 
 ## Service config gotchas
 - Secrets are env-only: `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`,
-  `SATELLITE_PASSWORD`; TOML rejects them.
+  `SATELLITE_PASSWORD`, `LITELLM_API_KEY`; TOML rejects them.
+- HTTP STT/TTS (LiteLLM or any OpenAI-compatible proxy): the adapter follows
+  the URI scheme - `tcp://` = Wyoming whisper/piper, `http(s)://` = HTTP audio
+  (`/audio/transcriptions`, `/audio/speech`). Register model groups
+  `stt-model`/`tts-model` in the proxy and send those names from the
+  satellite, so switching the real model never touches the satellite config.
+  Authenticate with a virtual key scoped to those groups, never the master key.
+- Route proxy TTS to local Piper with the shipped `piper-http` entrypoint
+  (OpenAI-compatible `/v1/audio/speech` -> Wyoming piper). It must also serve
+  `GET /v1/models`, or the proxy health check drops the deployment ("no
+  healthy deployments"). Bind it where the proxy container can reach it, not
+  just loopback.
+- Proxy `model_group_alias` shadows model groups: adding a model via the API
+  may create `tts-model -> openai-tts-1`, and requests then fail with
+  `You passed in model=openai-tts-1 ... no healthy deployments` unless a
+  deployment's `model_name` equals the alias target. Removing the alias makes
+  the proxy forward the public group name upstream instead (`Invalid model
+  name passed in model=...`).
 - STT/TTS default to loopback (`tcp://127.0.0.1:10300/10200`). If the Wyoming
   containers publish only on a specific host IP, loopback is refused - either
   publish them on `127.0.0.1:<port>:<port>` or set `STT_URI`/`TTS_URI`
