@@ -1,0 +1,193 @@
+"""Command-line entrypoint for Hermes Voice Satellite."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, TextIO
+
+import httpx
+
+from . import __version__
+from .config import ConfigError, Settings, load_settings
+from .pipeline import ConversationPipeline
+from .satellite import (
+    LOGGER_NAME,
+    SatelliteService,
+    UnsupportedDeviceError,
+    configure_logging,
+    log_event,
+)
+from .services import HermesChat, WyomingSTT, WyomingTTS
+
+_LOGGER = logging.getLogger(LOGGER_NAME)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="hermes-voice-satellite",
+        description=(
+            "Bridge an ESPHome voice satellite directly to local Wyoming STT/TTS "
+            "and Hermes over the ESPHome native API (no Home Assistant)."
+        ),
+    )
+    parser.add_argument(
+        "--config",
+        metavar="PATH",
+        default=None,
+        help="Path to optional TOML configuration file (non-secret settings only).",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    return parser
+
+
+def _default_http_client(settings: Settings) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.request_timeout),
+        follow_redirects=False,
+    )
+
+
+def _install_signal_handlers(
+    loop: asyncio.AbstractEventLoop,
+    stop_event: asyncio.Event,
+) -> list[signal.Signals]:
+    installed: list[signal.Signals] = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _on_signal, sig, stop_event)
+            installed.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            continue
+    return installed
+
+
+def _on_signal(sig: signal.Signals, stop_event: asyncio.Event) -> None:
+    log_event(
+        _LOGGER,
+        logging.INFO,
+        "shutdown_signal_received",
+        stage="shutdown",
+        reason=sig.name,
+    )
+    stop_event.set()
+
+
+async def run_service(
+    settings: Settings,
+    *,
+    stop_event: asyncio.Event | None = None,
+    http_client_factory: Callable[[Settings], httpx.AsyncClient] | None = None,
+    service_factory: Callable[[Settings, ConversationPipeline], Any] | None = None,
+    install_signals: bool = True,
+) -> None:
+    """Wire adapters, manage CLI-owned HTTP client lifetime, and run SatelliteService."""
+    event = stop_event if stop_event is not None else asyncio.Event()
+    loop = asyncio.get_running_loop()
+    installed_signals = (
+        _install_signal_handlers(loop, event) if install_signals else []
+    )
+    http_client = (http_client_factory or _default_http_client)(settings)
+
+    try:
+        stt = WyomingSTT(settings)
+        chat = HermesChat(settings, http_client=http_client)
+        tts = WyomingTTS(settings)
+        pipeline = ConversationPipeline(stt, chat, tts)
+        service = (
+            service_factory(settings, pipeline)
+            if service_factory is not None
+            else SatelliteService(settings, pipeline)
+        )
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "service_starting",
+            stage="startup",
+            host=settings.satellite_host,
+            port=settings.satellite_port,
+            sample_rate=settings.output_sample_rate,
+        )
+        await service.run(event)
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "service_stopped",
+            stage="shutdown",
+        )
+    finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+        await http_client.aclose()
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    stderr: TextIO | None = None,
+    runner: Callable[[Settings], Any] | None = None,
+) -> int:
+    """CLI entrypoint returning process exit code."""
+    err_stream = stderr if stderr is not None else sys.stderr
+    parser = build_parser()
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as exc:
+        code = exc.code
+        return code if isinstance(code, int) else 1
+
+    try:
+        settings = load_settings(config_path=args.config, environ=environ)
+    except ConfigError as exc:
+        err_stream.write(f"Configuration error: {exc}\n")
+        return 2
+
+    configure_logging(settings.log_level, stream=err_stream)
+
+    try:
+        if runner is not None:
+            result = runner(settings)
+            if asyncio.iscoroutine(result):
+                asyncio.run(result)
+        else:
+            asyncio.run(run_service(settings))
+    except KeyboardInterrupt:
+        log_event(
+            _LOGGER,
+            logging.INFO,
+            "service_interrupted",
+            stage="shutdown",
+            reason="KeyboardInterrupt",
+        )
+        return 0
+    except UnsupportedDeviceError as exc:
+        err_stream.write(f"Compatibility error: {exc}\n")
+        return 1
+    except Exception as exc:
+        log_event(
+            _LOGGER,
+            logging.ERROR,
+            "service_fatal_error",
+            stage="runtime",
+            error_type=type(exc).__name__,
+        )
+        err_stream.write(f"Fatal error: {type(exc).__name__}\n")
+        return 1
+
+    return 0
+
+
+__all__ = ["build_parser", "main", "run_service"]

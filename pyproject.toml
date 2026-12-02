@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hermes-voice-satellite"
+version = "0.1.0"
+description = "Hermes Voice Satellite over ESPHome native API and local Wyoming STT/TTS"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aioesphomeapi>=25.0",
+    "wyoming>=1.5",
+    "httpx>=0.27",
+    "audioop-lts>=0.2.1; python_version >= '3.13'",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+hermes-voice-satellite = "hermes_voice_satellite.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

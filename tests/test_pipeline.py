@@ -1,0 +1,212 @@
+"""Unit tests for ConversationPipeline stage ordering and short-circuit behavior."""
+
+from __future__ import annotations
+
+import asyncio
+import struct
+from unittest.mock import create_autospec
+
+import pytest
+
+from hermes_voice_satellite.audio import PCM
+from hermes_voice_satellite.pipeline import ConversationPipeline
+from hermes_voice_satellite.services import HermesChat, ServiceError, WyomingSTT, WyomingTTS
+
+
+def _sample_pcm(value: int = 1000, samples: int = 160, rate: int = 16000) -> PCM:
+    return PCM(audio=struct.pack(f"<{samples}h", *([value] * samples)), rate=rate)
+
+
+class FakeSTT:
+    def __init__(self, result: str = "hello", error: Exception | None = None) -> None:
+        self.result = result
+        self.error = error
+        self.calls: list[PCM] = []
+
+    async def transcribe(self, pcm: PCM) -> str:
+        self.calls.append(pcm)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class FakeChat:
+    def __init__(self, result: str = "world", error: Exception | None = None) -> None:
+        self.result = result
+        self.error = error
+        self.calls: list[str] = []
+
+    async def complete(self, text: str) -> str:
+        self.calls.append(text)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class FakeTTS:
+    def __init__(self, result: PCM | None = None, error: Exception | None = None) -> None:
+        self.result = result if result is not None else _sample_pcm(2000, 320, 16000)
+        self.error = error
+        self.calls: list[str] = []
+
+    async def synthesize(self, text: str) -> PCM:
+        self.calls.append(text)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+async def test_pipeline_ordered_happy_path_and_greek_unicode() -> None:
+    order: list[str] = []
+    stages: list[tuple[str, str | None]] = []
+
+    class OrderedSTT:
+        async def transcribe(self, pcm: PCM) -> str:
+            order.append("stt")
+            return "  Γεια σου Ερμή  "
+
+    class OrderedChat:
+        async def complete(self, text: str) -> str:
+            order.append(f"chat:{text}")
+            return "  Καλημέρα! Τι κάνεις;  "
+
+    expected_pcm = _sample_pcm(3000, 640, 16000)
+
+    class OrderedTTS:
+        async def synthesize(self, text: str) -> PCM:
+            order.append(f"tts:{text}")
+            return expected_pcm
+
+    pipeline = ConversationPipeline(OrderedSTT(), OrderedChat(), OrderedTTS())
+    result = await pipeline.respond(
+        _sample_pcm(),
+        on_stage=lambda stage, payload: stages.append((stage, payload)),
+    )
+
+    assert result == expected_pcm
+    assert order == [
+        "stt",
+        "chat:Γεια σου Ερμή",
+        "tts:Καλημέρα! Τι κάνεις;",
+    ]
+    assert stages == [
+        ("stt_end", "Γεια σου Ερμή"),
+        ("intent_start", None),
+        ("intent_end", "Καλημέρα! Τι κάνεις;"),
+        ("tts_start", "Καλημέρα! Τι κάνεις;"),
+        ("tts_end", None),
+    ]
+
+
+async def test_pipeline_with_real_adapter_autospecs() -> None:
+    stt = create_autospec(WyomingSTT, instance=True, spec_set=True)
+    chat = create_autospec(HermesChat, instance=True, spec_set=True)
+    tts = create_autospec(WyomingTTS, instance=True, spec_set=True)
+
+    input_pcm = _sample_pcm(1200, 320, 16000)
+    output_pcm = _sample_pcm(2400, 480, 16000)
+    stt.transcribe.return_value = "check status"
+    chat.complete.return_value = "all green"
+    tts.synthesize.return_value = output_pcm
+
+    pipeline = ConversationPipeline(stt, chat, tts)
+    result = await pipeline.respond(input_pcm)
+
+    assert result == output_pcm
+    stt.transcribe.assert_awaited_once_with(input_pcm)
+    chat.complete.assert_awaited_once_with("check status")
+    tts.synthesize.assert_awaited_once_with("all green")
+
+
+async def test_pipeline_empty_input_skips_all_stages() -> None:
+    stt = FakeSTT("hello")
+    chat = FakeChat("hi")
+    tts = FakeTTS()
+    pipeline = ConversationPipeline(stt, chat, tts)
+
+    result = await pipeline.respond(PCM(audio=b"", rate=16000))
+
+    assert result is None
+    assert stt.calls == []
+    assert chat.calls == []
+    assert tts.calls == []
+
+
+async def test_pipeline_empty_transcript_skips_chat_and_tts() -> None:
+    stt = FakeSTT("   \n\t  ")
+    chat = FakeChat("should not run")
+    tts = FakeTTS()
+    stages: list[tuple[str, str | None]] = []
+    pipeline = ConversationPipeline(stt, chat, tts)
+
+    result = await pipeline.respond(
+        _sample_pcm(),
+        on_stage=lambda stage, payload: stages.append((stage, payload)),
+    )
+
+    assert result is None
+    assert len(stt.calls) == 1
+    assert chat.calls == []
+    assert tts.calls == []
+    assert stages == [("stt_end", "")]
+
+
+async def test_pipeline_empty_reply_skips_tts() -> None:
+    stt = FakeSTT("hello")
+    chat = FakeChat("   ")
+    tts = FakeTTS()
+    stages: list[tuple[str, str | None]] = []
+    pipeline = ConversationPipeline(stt, chat, tts)
+
+    result = await pipeline.respond(
+        _sample_pcm(),
+        on_stage=lambda stage, payload: stages.append((stage, payload)),
+    )
+
+    assert result is None
+    assert len(stt.calls) == 1
+    assert chat.calls == ["hello"]
+    assert tts.calls == []
+    assert stages == [
+        ("stt_end", "hello"),
+        ("intent_start", None),
+        ("intent_end", ""),
+    ]
+
+
+async def test_pipeline_empty_tts_audio_returns_none() -> None:
+    stt = FakeSTT("hello")
+    chat = FakeChat("hi")
+    tts = FakeTTS(result=PCM(audio=b"", rate=16000))
+    pipeline = ConversationPipeline(stt, chat, tts)
+
+    result = await pipeline.respond(_sample_pcm())
+    assert result is None
+
+
+async def test_pipeline_propagates_service_error_and_cancellation() -> None:
+    stt = FakeSTT(error=ServiceError("stt failed", stage="stt"))
+    chat = FakeChat()
+    tts = FakeTTS()
+    pipeline = ConversationPipeline(stt, chat, tts)
+
+    with pytest.raises(ServiceError) as exc_info:
+        await pipeline.respond(_sample_pcm())
+    assert exc_info.value.stage == "stt"
+    assert chat.calls == []
+    assert tts.calls == []
+
+    class CancellingChat:
+        async def complete(self, text: str) -> str:
+            raise asyncio.CancelledError()
+
+    cancel_pipeline = ConversationPipeline(FakeSTT("hi"), CancellingChat(), tts)
+    with pytest.raises(asyncio.CancelledError):
+        await cancel_pipeline.respond(_sample_pcm())
+    assert tts.calls == []
+
+
+async def test_pipeline_rejects_non_pcm_input() -> None:
+    pipeline = ConversationPipeline(FakeSTT(), FakeChat(), FakeTTS())
+    with pytest.raises(TypeError):
+        await pipeline.respond(b"\x00\x00")  # type: ignore[arg-type]
