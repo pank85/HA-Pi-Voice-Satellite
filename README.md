@@ -191,8 +191,8 @@ built-in defaults  <  optional TOML file (--config)  <  environment variables
 | `satellite_port` | `SATELLITE_PORT` | `[satellite].port` | `6053` | `1..65535` |
 | `satellite_noise_psk` | `SATELLITE_NOISE_PSK` | *(env only)* | `None` | ESPHome Noise PSK, never logged |
 | `satellite_password` | `SATELLITE_PASSWORD` | *(env only)* | `None` | legacy API password, never logged |
-| `stt_uri` | `STT_URI` | `[stt].uri` | `tcp://172.16.0.50:10300` | `tcp://` with explicit port |
-| `tts_uri` | `TTS_URI` | `[tts].uri` | `tcp://172.16.0.50:10200` | `tcp://` with explicit port |
+| `stt_uri` | `STT_URI` | `[stt].uri` | `tcp://0.0.0.0:10300`* | `tcp://` with explicit port |
+| `tts_uri` | `TTS_URI` | `[tts].uri` | `tcp://0.0.0.0:10200`* | `tcp://` with explicit port |
 | `tts_voice` | `TTS_VOICE` | `[tts].voice` | `el_GR-rapunzelina-medium` | Piper voice name |
 | `hermes_base_url` | `HERMES_BASE_URL` | `[hermes].base_url` | `http://127.0.0.1:8642/v1` | `/chat/completions` appended once |
 | `hermes_model` | `HERMES_MODEL` | `[hermes].model` | `hermes-agent` | non-empty |
@@ -205,6 +205,8 @@ built-in defaults  <  optional TOML file (--config)  <  environment variables
 | `reconnect_initial` | `RECONNECT_INITIAL` | `[service].reconnect_initial` | `1.0` | positive seconds |
 | `reconnect_max` | `RECONNECT_MAX` | `[service].reconnect_max` | `30.0` | `>= reconnect_initial` |
 | `log_level` | `LOG_LEVEL` | `[service].log_level` | `INFO` | `DEBUG..CRITICAL` |
+
+*`0.0.0.0` is a placeholder host: always set `STT_URI`/`TTS_URI` to your real server address.
 
 ### Example TOML (non-secret)
 
