@@ -333,6 +333,16 @@ class WyomingTTS:
 
     async def synthesize(self, text: str) -> PCM:
         """Synthesize text via Wyoming TTS and resample raw PCM to configured output rate."""
+        raw_pcm = await self.synthesize_raw(text)
+        try:
+            resampled = resample_pcm(raw_pcm, self._settings.output_sample_rate)
+            validate_pcm_duration(resampled, MAX_AUDIO_SECONDS)
+        except (TypeError, ValueError):
+            raise ServiceError("Wyoming TTS audio resampling failed", stage="tts") from None
+        return resampled
+
+    async def synthesize_raw(self, text: str, *, voice: str | None = None) -> PCM:
+        """Synthesize text via Wyoming TTS and return the native-rate PCM."""
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         spoken = text.strip()
@@ -348,10 +358,10 @@ class WyomingTTS:
                 await client.write_event(
                     Synthesize(
                         text=spoken,
-                        voice=SynthesizeVoice(name=self._settings.tts_voice),
+                        voice=SynthesizeVoice(name=voice or self._settings.tts_voice),
                     ).event()
                 )
-                raw_pcm = await self._consume_audio_stream(client)
+                return await self._consume_audio_stream(client)
         except asyncio.CancelledError:
             raise
         except TimeoutError:
@@ -362,13 +372,6 @@ class WyomingTTS:
             raise ServiceError("Wyoming TTS communication failed", stage="tts") from None
         finally:
             await _close_wyoming_client(client)
-
-        try:
-            resampled = resample_pcm(raw_pcm, self._settings.output_sample_rate)
-            validate_pcm_duration(resampled, MAX_AUDIO_SECONDS)
-        except (TypeError, ValueError):
-            raise ServiceError("Wyoming TTS audio resampling failed", stage="tts") from None
-        return resampled
 
     async def _consume_audio_stream(self, client: AsyncClient) -> PCM:
         first_event = await client.read_event()

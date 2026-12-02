@@ -280,10 +280,11 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
         "secret-noise-psk-value",
         "secret-device-password",
         "secret-hermes-api-key",
-        "Γεια σου Ερμή",
-        "Καλημέρα φίλε",
     ):
         assert forbidden not in raw_logs
+    # Session view: transcripts and replies are intentionally logged for the UI.
+    assert "Γεια σου Ερμή" in raw_logs
+    assert "Καλημέρα φίλε" in raw_logs
 
 
 async def test_duck_typed_pipeline_and_output_resampling() -> None:

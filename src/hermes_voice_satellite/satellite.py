@@ -69,6 +69,7 @@ _ALLOWED_LOG_FIELDS = frozenset(
         "chunk_count",
         "expected",
         "missing_features",
+        "text",
         "host",
         "port",
     }

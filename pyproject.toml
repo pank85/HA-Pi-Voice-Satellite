@@ -28,6 +28,7 @@ test = [
 [project.scripts]
 hermes-voice-satellite = "hermes_voice_satellite.cli:main"
 hermes-voice-satellite-ui = "hermes_voice_satellite.ui:main"
+piper-http = "hermes_voice_satellite.piper_http:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
