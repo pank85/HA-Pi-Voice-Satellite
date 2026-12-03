@@ -33,6 +33,7 @@ STT_CHUNK_BYTES = 4096
 MAX_TEXT_CHARS = 16_384
 MAX_CHAT_OUTPUT_CHARS = 32_768
 MAX_HTTP_RESPONSE_BYTES = 1_048_576
+MAX_TTS_RESPONSE_BYTES = 64_000_000
 _MAX_TTS_EVENTS = 65_536
 _MAX_EMPTY_AUDIO_CHUNKS = 64
 _DISCONNECT_TIMEOUT_SECONDS = 2.0
@@ -681,7 +682,9 @@ class LiteLLMTTS:
                 status_code=response.status_code,
             )
         audio_bytes = response.content
-        if len(audio_bytes) > MAX_HTTP_RESPONSE_BYTES:
+        # TTS audio is capped by duration after decoding, not by the generic
+        # response-size limit: 120 s of PCM easily exceeds 1 MB.
+        if len(audio_bytes) > MAX_TTS_RESPONSE_BYTES:
             raise ServiceError("LiteLLM TTS response exceeded maximum allowed size", stage="tts")
         pcm = _decode_wav(audio_bytes)
         max_bytes = max_pcm_bytes(pcm.rate, MAX_AUDIO_SECONDS, width=pcm.width, channels=pcm.channels)

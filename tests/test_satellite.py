@@ -804,17 +804,24 @@ async def test_stage_error_recovery_without_reconnect() -> None:
     run_task = asyncio.create_task(service.run(stop_event))
     await harness.subscribed.wait()
 
-    # Turn 1 fails in Hermes stage
+    # Turn 1 fails in Hermes stage. The service immediately starts listening
+    # again, so new capture events may already follow the error - assert the
+    # error/run-end pair itself instead of fixed tail positions.
     assert await harness.handle_start("t1", 0, VoiceAssistantAudioSettings(), None) == 0
     await harness.handle_audio(_pcm_bytes(3000, 0.04), b"")
     await harness.handle_stop(False)
     await _wait_until_idle(service)
 
-    assert harness.events[-2] == (
-        VoiceAssistantEventType.VOICE_ASSISTANT_ERROR,
-        {"code": "hermes-failed", "message": "hermes stage failed"},
+    error_pos = harness.events.index(
+        (
+            VoiceAssistantEventType.VOICE_ASSISTANT_ERROR,
+            {"code": "hermes-failed", "message": "hermes stage failed"},
+        )
     )
-    assert harness.events[-1] == (VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END, None)
+    assert harness.events[error_pos + 1] == (
+        VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END,
+        None,
+    )
     assert factory_calls == 1
     assert harness.disconnect_calls == 0
 

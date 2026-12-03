@@ -64,6 +64,7 @@ _ALLOWED_LOG_FIELDS = frozenset(
         "state",
         "reason",
         "error_type",
+        "error_message",
         "generation",
         "sample_rate",
         "chunk_count",
@@ -1130,6 +1131,7 @@ class SatelliteService:
                 stage=stage,
                 generation=gen,
                 error_type=type(exc).__name__,
+                error_message=str(exc)[:200],
             )
             if self._is_active_turn(gen, turn_id):
                 self._send_event(
