@@ -2,9 +2,43 @@
 {% from "_pagination.html" import pager %}
 {% block title %}Device Options - Hermes Voice Satellite{% endblock %}
 {% block content %}
+<h1>Device</h1><p class="hint">Configure the ESPHome connection and optional Home Assistant commands.</p>
+{% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
+{% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
+<form action="/settings/device" method="post" autocomplete="off">
+    <section class="card">
+      <h2>ESPHome satellite</h2>
+      <div class="grid">
+        <div class="field">
+          <label for="satellite_host">Satellite host</label>
+          <input id="satellite_host" name="satellite_host" type="text" required
+                 placeholder="192.0.2.10" value="{{ values.satellite.host }}">
+          <p class="hint">IP address or hostname of the ESPHome Voice satellite device on your LAN.</p>
+        </div>
+        <div class="field">
+          <label for="satellite_port">Satellite port</label>
+          <input id="satellite_port" name="satellite_port" type="number" min="1" max="65535" required
+                 value="{{ values.satellite.port }}">
+          <p class="hint">Port of the satellite's native API. ESPHome uses 6053 by default.</p>
+        </div>
+        <div class="field">
+          <label for="satellite_noise_psk">
+            SATELLITE_NOISE_PSK
+            {% if secret_status.SATELLITE_NOISE_PSK %}
+              <span class="badge badge-ok">configured</span>
+            {% else %}
+              <span class="badge badge-muted">not set</span>
+            {% endif %}
+          </label>
+          <input id="satellite_noise_psk" name="satellite_noise_psk" type="password" value=""
+                 autocomplete="new-password" placeholder="Enter new PSK to update">
+          <p class="hint">Shared Noise PSK for the encrypted connection to the satellite. Must match the one in the firmware secrets.</p>
+        </div>
+      </div>
+    </section>
+<section class="card"><h2>Home Assistant (optional)</h2><p class="hint">Used for supported commands, never for audio or conversation. This token is separate from the ESPHome Noise key.</p><div class="grid"><div class="field"><label for="ha_url">Home Assistant URL</label><input id="ha_url" name="ha_url" type="url" value="{{ values.homeassistant.url }}"></div><div class="field"><label for="ha_token">Long-lived access token <span class="badge badge-muted">{{ 'configured' if secret_status.HASS_TOKEN else 'not set' }}</span></label><input id="ha_token" name="ha_token" type="password" autocomplete="new-password" placeholder="Leave blank to keep existing token"></div></div></section><div class="actions"><span class="hint">Leave secret fields blank to keep existing values.</span><button type="submit">Save device settings</button></div></form>
 <div class="card" id="page">
   <h2>Device options</h2>
-  {% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
   {% if status %}<div class="alert alert-ok" role="status">{{ status }}</div>{% endif %}
   {% if not controls and not error %}<p>No controllable device options found.</p>{% endif %}
   {% for control in controls %}

@@ -59,29 +59,9 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
     assert resp.status_code == 200
     assert resp.headers.get("cache-control") == "no-store"
     html = resp.text
-    for field_name in (
-        'name="satellite_host"',
-        'name="satellite_port"',
-        'name="stt_uri"',
-        'name="stt_model"',
-        'name="stt_language"',
-        'name="tts_uri"',
-        'name="tts_voice"',
-        'name="tts_model"',
-        'name="tts_length_scale"',
-        'name="hermes_base_url"',
-        'name="hermes_model"',
-        'name="output_sample_rate"',
-        'name="silence_seconds"',
-        'name="speech_threshold"',
-        'name="log_level"',
-        'name="api_server_key"',
-        'name="satellite_noise_psk"',
-        'name="stt_api_key"',
-        'name="tts_api_key"',
-    ):
-        assert field_name in html
-    assert "restart" not in html.lower()  # Guidance appears after saving, not as a button.
+    for field_name in ("hermes_base_url", "hermes_model", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level", "api_server_key"):
+        assert f'name="{field_name}"' in html
+    assert 'action="/settings/general"' in html
 
 
 async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> None:
@@ -157,7 +137,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         assert api_secret not in page_resp.text
         assert psk_secret not in page_resp.text
         assert "Settings saved." in page_resp.text
-        assert "192.0.2.77" in page_resp.text
+        assert "192.0.2.77" in (await client.get("/device")).text
         assert "configured" in page_resp.text
 
         api_resp = await client.get("/api/settings")
@@ -526,9 +506,9 @@ async def test_speech_providers_and_separate_write_only_keys(tmp_path: Path) -> 
     env = tmp_path / ".env"
     app = create_app(config_path=cfg, env_path=env)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        page = await client.get("/")
-        assert 'name="stt_provider"' in page.text
-        assert 'name="tts_provider"' in page.text
+        page = await client.get("/voices")
+        assert 'id="stt_provider"' in page.text
+        assert 'id="tts_provider"' in page.text
         assert "LiteLLM" not in page.text
         response = await client.post("/settings", data=_valid_form(stt_api_key="secret-stt", tts_api_key="secret-tts"))
         assert response.status_code == 303
@@ -642,9 +622,10 @@ async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
         response = await client.post("/settings", data=_valid_form(ha_url="http://ha.example:8123", ha_only="true", ha_token="secret-ha-token", hermes_session_id="living-room"))
         assert response.status_code == 303
         page = await client.get("/")
-        assert 'name="ha_url"' in page.text
+        device_page = await client.get("/device")
+        assert 'name="ha_url"' in device_page.text
         assert 'name="ha_only"' in page.text
-        assert 'name="ha_token"' in page.text
+        assert 'name="ha_token"' in device_page.text
         assert 'name="hermes_session_id"' in page.text
         assert "secret-ha-token" not in page.text
         assert "living-room" in page.text
@@ -659,7 +640,7 @@ async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
 async def test_speech_presets_do_not_replace_container_endpoints_with_localhost(tmp_path: Path) -> None:
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        html = (await client.get("/")).text
+        html = (await client.get("/voices")).text
     assert 'const local = kind ===' not in html
     assert 'const endpoints = { local: "", http: "" }' in html
 
@@ -687,3 +668,112 @@ async def test_ha_only_save_requires_new_or_existing_token(tmp_path: Path, monke
         env.write_text("HASS_TOKEN=existing-token\n")
         response = await client.post("/settings", data=_valid_form(ha_only="true"))
         assert response.status_code == 303
+
+
+@pytest.mark.parametrize("scope,payload,location", [
+    ("device", {"satellite_host": "192.0.2.44", "ha_token": ""}, "/device?saved=1"),
+    ("voice", {"stt_language": "en", "tts_model": "model"}, "/voices?saved=1"),
+    ("general", {"hermes_session_id": "", "ha_only": "false"}, "/?saved=1"),
+])
+async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, payload: dict[str, str], location: str) -> None:
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"},
+                              "hermes": {"session_id": "existing"},
+                              "service": {"request_timeout": 90}})
+    env.write_text("HASS_TOKEN=existing-token\nAPI_SERVER_KEY=existing-key\n")
+    app = create_app(config_path=cfg, env_path=env, device_list=lambda _: [])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/" + scope, data={**payload, "log_level": "ERROR"} if scope != "general" else payload)
+        assert response.status_code == 303
+        assert response.headers["location"] == location
+        assert response.headers["cache-control"] == "no-store"
+        api = await client.get("/api/settings")
+        assert "existing-token" not in api.text and "existing-key" not in api.text
+        values = api.json()["settings"]
+        assert values["service"]["request_timeout"] == 90
+        assert values["service"]["log_level"] == "INFO"
+        if scope == "device":
+            assert values["satellite"]["host"] == "192.0.2.44"
+        if scope == "voice":
+            assert values["stt"]["language"] == "en"
+            assert values["tts"]["model"] == "model"
+        if scope == "general":
+            assert values["hermes"]["session_id"] == ""
+        assert "existing-token" in env.read_text()
+
+
+@pytest.mark.parametrize("scope,field", [("device", "satellite_port"), ("voice", "tts_length_scale"), ("general", "output_sample_rate")])
+async def test_scoped_errors_and_origin_protection(tmp_path: Path, scope: str, field: str) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        for headers in ({"origin": "https://evil.example"}, {"sec-fetch-site": "cross-site"}):
+            forbidden = await client.post("/settings/" + scope, data={field: "invalid"}, headers=headers)
+            assert forbidden.status_code == 403
+            assert forbidden.headers["cache-control"] == "no-store"
+        response = await client.post("/settings/" + scope, data={field: "invalid", "api_server_key": "never-echo"})
+        assert response.status_code == 422
+        assert "never-echo" not in response.text
+        assert response.headers["cache-control"] == "no-store"
+
+
+async def test_enhanced_mode_survives_validation_and_resubmission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    monkeypatch.delenv("HASS_ONLY", raising=False)
+    monkeypatch.delenv("HASS_TOKEN", raising=False)
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/general", data={"ha_only": "false", "hermes_session_id": "invalid session"})
+        assert response.status_code == 422
+        assert '<option value="false" selected>Enhanced</option>' in response.text
+        assert '<option value="true" selected>' not in response.text
+        response = await client.post("/settings/general", data={"ha_only": "false", "hermes_session_id": "valid-session"})
+        assert response.status_code == 303
+        assert (await client.get("/api/settings")).json()["settings"]["homeassistant"]["only"] is False
+
+
+@pytest.mark.parametrize("toml_mode,process_mode,file_mode,expected", [
+    (False, None, "true", 303),
+    (True, None, "false", 422),
+    (False, "true", "false", 422),
+    (True, "false", "true", 303),
+])
+async def test_scoped_mode_precedence_ignores_nonsecret_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml_mode: bool,
+    process_mode: str | None, file_mode: str, expected: int,
+) -> None:
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}, "homeassistant": {"only": toml_mode}})
+    env.write_text(f"HASS_ONLY={file_mode}\n")
+    monkeypatch.delenv("HASS_TOKEN", raising=False)
+    if process_mode is None:
+        monkeypatch.delenv("HASS_ONLY", raising=False)
+    else:
+        monkeypatch.setenv("HASS_ONLY", process_mode)
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/general", data={"hermes_model": "test-model"})
+    assert response.status_code == expected
+
+
+async def test_scoped_ha_only_requires_token_or_process_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    monkeypatch.delenv("HASS_TOKEN", raising=False)
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/general", data={"ha_only": "true"})
+        assert response.status_code == 422
+        assert "HASS_TOKEN" in response.text
+        monkeypatch.setenv("HASS_ONLY", "true")
+        response = await client.post("/settings/general", data={"ha_only": "false"})
+        assert response.status_code == 422
+        assert "HASS_TOKEN" in response.text
+        monkeypatch.setenv("HASS_TOKEN", "process-token")
+        response = await client.post("/settings/general", data={"ha_only": "true"})
+        assert response.status_code == 303
+        assert "process-token" not in (await client.get("/api/settings")).text

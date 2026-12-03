@@ -2,11 +2,58 @@
 {% from "_pagination.html" import pager %}
 {% block title %}Voices - Hermes Voice Satellite{% endblock %}
 {% block content %}
+<h1>Voice</h1><p class="hint">Configure speech services and manage local voices.</p>
+{% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
+{% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
+<form action="/settings/voice" method="post" autocomplete="off">
+    <section class="card">
+      <h2>Speech-to-Text</h2>
+      <div class="grid">
+        <div class="field"><label for="stt_provider">Provider</label>
+          <select id="stt_provider" ><option value="local" {% if values.stt.uri.startswith('tcp://') %}selected{% endif %}>Local Whisper</option><option value="http" {% if not values.stt.uri.startswith('tcp://') %}selected{% endif %}>OpenAI-compatible endpoint</option></select>
+        </div>
+        <div class="field"><label for="stt_uri">Endpoint URL</label><input id="stt_uri" name="stt_uri" type="text" required value="{{ values.stt.uri }}"></div>
+        <div class="field" data-provider="stt:http"><label for="stt_model">Model</label><input id="stt_model" name="stt_model" type="text" value="{{ values.stt.model }}"></div>
+        <div class="field"><label for="stt_language">Language</label><input id="stt_language" name="stt_language" type="text" required value="{{ values.stt.language }}"></div>
+        <div class="field" data-provider="stt:http"><label for="stt_api_key">API key {% if secret_status.STT_API_KEY %}<span class="badge badge-ok">configured</span>{% endif %}</label><input id="stt_api_key" name="stt_api_key" type="password" value="" autocomplete="new-password" placeholder="Leave blank to keep existing key"></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Text-to-Speech</h2>
+      <div class="grid">
+        <div class="field"><label for="tts_provider">Provider</label>
+          <select id="tts_provider" ><option value="local" {% if values.tts.uri.startswith('tcp://') %}selected{% endif %}>Local Piper</option><option value="http" {% if not values.tts.uri.startswith('tcp://') %}selected{% endif %}>OpenAI-compatible endpoint</option></select>
+        </div>
+        <div class="field"><label for="tts_uri">Endpoint URL</label><input id="tts_uri" name="tts_uri" type="text" required value="{{ values.tts.uri }}"></div>
+        <div class="field"><label for="tts_voice">Voice</label><input id="tts_voice" name="tts_voice" type="text" required value="{{ values.tts.voice }}"></div>
+        <div class="field" data-provider="tts:http"><label for="tts_model">Model</label><input id="tts_model" name="tts_model" type="text" value="{{ values.tts.model }}"></div>
+        <div class="field" data-provider="tts:local"><label for="tts_length_scale">Length scale</label><input id="tts_length_scale" name="tts_length_scale" type="number" step="0.05" min="0.1" value="{{ values.tts.length_scale }}"></div>
+        <div class="field" data-provider="tts:http"><label for="tts_api_key">API key {% if secret_status.TTS_API_KEY %}<span class="badge badge-ok">configured</span>{% endif %}</label><input id="tts_api_key" name="tts_api_key" type="password" value="" autocomplete="new-password" placeholder="Leave blank to keep existing key"></div>
+      </div>
+    </section>
+<div class="actions"><span class="hint">Leave secret fields blank to keep existing values.</span><button type="submit">Save voice settings</button></div></form>
+  <style>[data-provider][hidden] { display: none; }</style>
+  <script>
+    for (const kind of ["stt", "tts"]) {
+      const provider = document.getElementById(kind + "_provider");
+      const endpoint = document.getElementById(kind + "_uri");
+      const endpoints = { local: "", http: "" };
+      endpoints[provider.value] = endpoint.value;
+      let previousProvider = provider.value;
+      function update(change) {
+        document.querySelectorAll('[data-provider^="' + kind + ':"]').forEach(el => { el.hidden = el.dataset.provider !== kind + ":" + provider.value; });
+        if (change) {
+          endpoints[previousProvider] = endpoint.value;
+          endpoint.value = endpoints[provider.value];
+          previousProvider = provider.value;
+        }
+      }
+      provider.addEventListener("change", () => update(true));
+      update(false);
+    }
+  </script>
   {% if downloaded %}
-    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Settings &rarr; TTS voice, then restart the satellite service to apply the change.</div>
-  {% endif %}
-  {% if error %}
-    <div class="alert alert-err">{{ error }}</div>
+    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Voice &rarr; TTS voice, then restart the satellite service to apply the change.</div>
   {% endif %}
   {% if not local_piper %}
     <div class="alert alert-err">A remote TTS endpoint is selected; previews require local Piper.</div>
@@ -24,7 +71,7 @@
           <button type="button" class="voice-preview" data-voice="{{ voice }}">Preview</button>
         {% endfor %}
       </div>
-      <p class="hint">Active voice (Settings &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
+      <p class="hint">Active voice (Voice &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
       {{ pager(installed_page, 'installed voices', 'installed_page') }}
     {% else %}
       <p class="hint">No voices found in {{ voices_dir or "the voices directory" }}.</p>
@@ -56,6 +103,8 @@
     document.querySelectorAll('.voice-preview').forEach(button => button.addEventListener('click', async () => {
       const error = document.getElementById('preview-error');
       error.textContent = '';
+      button.disabled = true;
+      button.textContent = 'Loading preview...';
       try {
         const body = new URLSearchParams({voice: button.dataset.voice});
         const response = await fetch('/voices/preview', {method: 'POST', body});
@@ -66,7 +115,8 @@
         audio.src = audio.dataset.url;
         audio.hidden = false;
         await audio.play();
-      } catch (_) { error.textContent = 'Voice preview unavailable.'; }
+      } catch (_) { error.textContent = 'Voice preview unavailable. Check the TTS service and try again.'; }
+      finally { button.disabled = false; button.textContent = 'Preview'; }
     }));
   </script>
 {% endblock %}

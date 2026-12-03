@@ -386,6 +386,26 @@ def create_app(
             fallback_lines=ring_handler.tail(clamped),
         )
 
+    def _secret_status() -> dict[str, bool]:
+        status = read_secret_status(env_file)
+        return {key: present or bool(os.environ.get(key, "").strip())
+                for key, present in status.items()}
+
+    def _cross_origin(request: Request) -> bool:
+        origin = request.headers.get("origin")
+        return request.headers.get("sec-fetch-site") == "cross-site" or bool(
+            origin and (urlsplit(origin).scheme, urlsplit(origin).netloc)
+            != (request.url.scheme, request.url.netloc)
+        )
+
+    @app.middleware("http")
+    async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
+        if request.method == "POST" and request.url.path in {
+            "/settings", "/settings/device", "/settings/voice", "/settings/general"
+        } and _cross_origin(request):
+            return Response(status_code=403, headers=_NO_STORE_HEADERS)
+        return await call_next(request)
+
     def _render_settings(
         request: Request,
         *,
@@ -394,12 +414,21 @@ def create_app(
         error: str | None = None,
         status_code: int = 200,
     ) -> Response:
+        # Submitted form values are strings; Jinja treats even "false" as true.
+        view_values = {section: dict(items) for section, items in values.items()}
+        mode = view_values["homeassistant"]["only"]
+        if isinstance(mode, str):
+            normalized = mode.strip().lower()
+            if normalized in ("1", "true", "yes", "on"):
+                view_values["homeassistant"]["only"] = True
+            elif normalized in ("0", "false", "no", "off", ""):
+                view_values["homeassistant"]["only"] = False
         context = {
             "active_page": "settings",
-            "values": values,
+            "values": view_values,
             "sample_rates": sample_rates,
             "log_levels": LOG_LEVEL_CHOICES,
-            "secret_status": read_secret_status(env_file),
+            "secret_status": _secret_status(),
             "config_path": str(config_file),
             "env_path": str(env_file),
             "saved": saved,
@@ -518,21 +547,28 @@ def create_app(
         environ.update(read_env_values(env_file))
         return load_settings(str(config_file), environ=environ)
 
-    @app.get("/device", response_class=HTMLResponse)
-    async def device_page(request: Request, status: str = "") -> Response:
+    async def _render_device(request: Request, *, values: Mapping[str, Mapping[str, Any]],
+                             saved: bool = False, error: str | None = None,
+                             status_code: int = 200, status: str = "") -> Response:
         try:
             controls = await (device_list or list_device_controls)(_device_settings())
-            error = None
         except Exception:
             controls = []
-            error = "Device unavailable. Check the connection and settings."
+            if error is None:
+                error = "Device unavailable. Check the connection and settings."
         controls_page = _page(controls, request, "page")
         return templates.TemplateResponse(
             request, "device.html",
-            {"active_page": "device", "controls": controls_page["items"], "controls_page": controls_page, "error": error,
+            {"active_page": "device", "controls": controls_page["items"], "controls_page": controls_page,
+             "values": values, "secret_status": _secret_status(), "saved": saved, "error": error,
              "status": {"sent": "Command submitted.", "failed": "Unable to submit the command."}.get(status)},
-            headers=_NO_STORE_HEADERS,
+            status_code=status_code, headers=_NO_STORE_HEADERS,
         )
+
+    @app.get("/device", response_class=HTMLResponse)
+    async def device_page(request: Request, status: str = "", saved: bool = False) -> Response:
+        values, error = _load_values_for_view(config_file)
+        return await _render_device(request, values=values, saved=saved, error=error, status=status)
 
     @app.post("/device/{key}")
     async def device_change(request: Request, key: int, action: str = Form(""), value: str = Form(""), page: int = Form(1, ge=1)) -> Response:
@@ -547,11 +583,9 @@ def create_app(
         page_query = f"&page={page}" if page > 1 else ""
         return RedirectResponse(url=f"/device?status={status}{page_query}", status_code=303, headers=_NO_STORE_HEADERS)
 
-    @app.get("/voices", response_class=HTMLResponse)
-    async def voices_page(
-        request: Request,
-        downloaded: str = Query(""),
-        error: str = Query(""),
+    async def _render_voices(
+        request: Request, *, values: Mapping[str, Mapping[str, Any]], downloaded: str = "",
+        error: str | None = None, saved: bool = False, status_code: int = 200,
     ) -> Response:
         installed = list_installed_voices(resolved_voices_dir) if resolved_voices_dir else []
         available: list[str] = []
@@ -568,13 +602,15 @@ def create_app(
             available = sorted(set(available) | set(list_incomplete_voices(resolved_voices_dir)))
         installed_page = _page(installed, request, "installed_page")
         available_page = _page(available, request, "available_page")
-        values, _ = _load_values_for_view(config_file)
         tts_uri = str(values.get("tts", {}).get("uri", ""))
         return templates.TemplateResponse(
             request,
             "voices.html",
             {
                 "active_page": "voices",
+                "values": values,
+                "secret_status": _secret_status(),
+                "saved": saved,
                 "installed": installed_page["items"],
                 "available": available_page["items"],
                 "installed_page": installed_page,
@@ -586,8 +622,66 @@ def create_app(
                 "downloaded": downloaded,
                 "error": error,
             },
-            headers=_NO_STORE_HEADERS,
+            status_code=status_code, headers=_NO_STORE_HEADERS,
         )
+
+    @app.get("/voices", response_class=HTMLResponse)
+    async def voices_page(request: Request, downloaded: str = Query(""),
+                          error: str = Query(""), saved: bool = False) -> Response:
+        values, load_error = _load_values_for_view(config_file)
+        return await _render_voices(request, values=values, downloaded=downloaded,
+                                    error=error or load_error, saved=saved)
+
+    @app.post("/settings/{scope}")
+    async def save_scoped_settings(request: Request, scope: str) -> Response:
+        fields = {
+            "device": {"satellite_host": ("satellite", "host"), "satellite_port": ("satellite", "port"),
+                       "ha_url": ("homeassistant", "url")},
+            "voice": {"stt_uri": ("stt", "uri"), "stt_model": ("stt", "model"),
+                      "stt_language": ("stt", "language"), "tts_uri": ("tts", "uri"),
+                      "tts_voice": ("tts", "voice"), "tts_model": ("tts", "model"),
+                      "tts_length_scale": ("tts", "length_scale")},
+            "general": {"hermes_base_url": ("hermes", "base_url"), "hermes_model": ("hermes", "model"),
+                        "hermes_session_id": ("hermes", "session_id"), "ha_only": ("homeassistant", "only"),
+                        "reply_language": ("hermes", "reply_language"),
+                        "output_sample_rate": ("service", "output_sample_rate"),
+                        "silence_seconds": ("service", "silence_seconds"),
+                        "speech_threshold": ("service", "speech_threshold"), "log_level": ("service", "log_level")},
+        }
+        secrets = {"device": {"satellite_noise_psk": "SATELLITE_NOISE_PSK", "ha_token": "HASS_TOKEN"},
+                   "voice": {"stt_api_key": "STT_API_KEY", "tts_api_key": "TTS_API_KEY"},
+                   "general": {"api_server_key": "API_SERVER_KEY"}}
+        if scope not in fields:
+            return Response(status_code=404, headers=_NO_STORE_HEADERS)
+        form = await request.form()
+        values, load_error = _load_values_for_view(config_file)
+        for name, (section, key) in fields[scope].items():
+            if name in form and isinstance(form[name], str):
+                values[section][key] = form[name]
+        updates = {key: form[name] for name, key in secrets[scope].items()
+                   if name in form and isinstance(form[name], str)}
+        try:
+            if load_error:
+                raise ConfigError(load_error)
+            validate_env_secrets(updates)
+            # The satellite entrypoint loads only secrets from the env file.
+            file_secrets = read_env_values(env_file)
+            token = file_secrets.get("HASS_TOKEN", os.environ.get("HASS_TOKEN", ""))
+            token = updates.get("HASS_TOKEN", "").strip() or token
+            effective_mode = os.environ.get("HASS_ONLY", values["homeassistant"]["only"])
+            if str(effective_mode).strip().lower() in ("true", "1", "yes", "on") and not token.strip():
+                raise ConfigError("HASS_TOKEN is required in Home Assistant-only mode")
+            write_settings_toml(config_file, values)
+            write_env_secrets(env_file, updates)
+        except ConfigError as exc:
+            if scope == "device":
+                return await _render_device(request, values=values, error=str(exc), status_code=422)
+            if scope == "voice":
+                return await _render_voices(request, values=values, error=str(exc), status_code=422)
+            return _render_settings(request, values=values, error=str(exc), status_code=422)
+        return RedirectResponse(url={"device": "/device?saved=1", "voice": "/voices?saved=1",
+                                     "general": "/?saved=1"}[scope], status_code=303,
+                                headers=_NO_STORE_HEADERS)
 
     @app.post("/voices/preview")
     async def voices_preview(voice: str = Form("")) -> Response:
@@ -698,7 +792,7 @@ def create_app(
         values, error = _load_values_for_view(config_file)
         payload: dict[str, Any] = {
             "settings": values,
-            "secrets": read_secret_status(env_file),
+            "secrets": _secret_status(),
         }
         if error is not None:
             payload["error"] = error

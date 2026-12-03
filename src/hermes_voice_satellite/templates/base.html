@@ -267,6 +267,7 @@
     .msg { padding: 0.75rem 0.9rem; }
     .msg-user { background: #0b192a; }
     .msg-assistant { background: #1d4058; }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
     @media (max-width: 600px) {
       header { align-items: flex-start; flex-direction: column; padding: 1rem; }
       nav { width: 100%; }
@@ -280,11 +281,11 @@
 <body>
   <header>
     <h1>Hermes Voice Satellite</h1>
-    <nav>
-      <a href="/" class="{% if active_page == 'settings' %}active{% endif %}">Settings</a>
-      <a href="/status" class="{% if active_page == 'status' %}active{% endif %}">Status</a>
-      <a href="/voices" class="{% if active_page == 'voices' %}active{% endif %}">Voices</a>
-      <a href="/device" class="{% if active_page == 'device' %}active{% endif %}">Device</a>
+    <nav aria-label="Main navigation">
+      <a href="/device" class="{% if active_page == 'device' %}active{% endif %}" {% if active_page == 'device' %}aria-current="page"{% endif %}>Device</a>
+      <a href="/voices" class="{% if active_page == 'voices' %}active{% endif %}" {% if active_page == 'voices' %}aria-current="page"{% endif %}>Voice</a>
+      <a href="/" class="{% if active_page == 'settings' %}active{% endif %}" {% if active_page == 'settings' %}aria-current="page"{% endif %}>Settings</a>
+      <a href="/status" class="{% if active_page == 'status' %}active{% endif %}" {% if active_page == 'status' %}aria-current="page"{% endif %}>Status</a>
     </nav>
   </header>
   <main>
