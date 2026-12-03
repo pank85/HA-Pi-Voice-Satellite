@@ -23,10 +23,10 @@ _COVER_DOMAINS = frozenset({"cover"})
 _ARTICLES = frozenset({"το", "τη", "την", "τον", "τα", "τις", "τους", "οι", "ο", "η", "the", "a", "an"})
 _TRAILING_PREPOSITIONS = frozenset({"στο", "στη", "στην", "στον", "στα", "at", "to", "σε"})
 
-_ON_WORDS = ("άναψε", "αναψε", "άνοιξε", "ανοιξε", "turn on", "switch on", "enable")
-_OFF_WORDS = ("κλείσε", "κλεισε", "σβήσε", "σβησε", "turn off", "switch off", "disable")
-_COVER_OPEN_WORDS = ("ανέβασε", "ανεβασε", "open the cover", "open cover")
-_COVER_CLOSE_WORDS = ("κατέβασε", "κατεβασε", "close the cover", "close cover")
+_ON_WORDS = ("αναψε", "αναψτε", "ανοιξε", "ανοιξτε", "turn on", "switch on", "enable")
+_OFF_WORDS = ("κλεισε", "κλειστε", "σβησε", "σβηστε", "σβησετε", "turn off", "switch off", "disable")
+_COVER_OPEN_WORDS = ("ανεβασε", "ανεβαστε", "open the cover", "open cover")
+_COVER_CLOSE_WORDS = ("κατεβασε", "κατεβαστε", "close the cover", "close cover")
 _PERCENT_MARKERS = ("τοις εκατό", "τοις εκατο", "%", "percent")
 # Generic device words: dropped when matching so "το φως βούδα" finds "Σποτ Βούδας".
 _GENERIC_WORDS = frozenset(
@@ -94,11 +94,14 @@ def parse_ha_command(text: str) -> HACommand | None:
         index = source.find(marker)
         return _strip_articles(source[index + len(marker) :].strip())
 
+    def _starts_with_word(word: str) -> bool:
+        return normalized == word or normalized.startswith(word + " ")
+
     for word in _COVER_OPEN_WORDS:
-        if normalized.startswith(_normalize(word)):
+        if _starts_with_word(_normalize(word)):
             return HACommand("cover", "open_cover", _target_after(_normalize(word), normalized))
     for word in _COVER_CLOSE_WORDS:
-        if normalized.startswith(_normalize(word)):
+        if _starts_with_word(_normalize(word)):
             return HACommand("cover", "close_cover", _target_after(_normalize(word), normalized))
     if percent is not None and 0 <= percent <= 100:
         target = without_percent
@@ -111,10 +114,10 @@ def parse_ha_command(text: str) -> HACommand | None:
             return None
         return HACommand("cover", "set_cover_position", _strip_articles(target.strip()), position=percent)
     for word in _ON_WORDS:
-        if normalized.startswith(_normalize(word)):
+        if _starts_with_word(_normalize(word)):
             return HACommand("", "turn_on", _target_after(_normalize(word), normalized))
     for word in _OFF_WORDS:
-        if normalized.startswith(_normalize(word)):
+        if _starts_with_word(_normalize(word)):
             return HACommand("", "turn_off", _target_after(_normalize(word), normalized))
     return None
 
@@ -138,11 +141,31 @@ def resolve_entity(
         if entity.domain not in wanted_domains:
             continue
         names = {_normalize(entity.friendly_name), _normalize(entity.entity_id.split(".", 1)[1].replace("_", " "))}
+        if meaningful and meaningful != target and not any(
+            meaningful in name or difflib.SequenceMatcher(None, meaningful, " ".join(
+                word for word in name.split() if word not in _GENERIC_WORDS
+            )).ratio() >= threshold
+            for name in names
+        ):
+            continue
         score = max(
             1.0 if probe in name else difflib.SequenceMatcher(None, probe, name).ratio()
             for probe in probes
             for name in names
         )
+        # Only relax full-name matching when every spoken token has its own close match.
+        target_words = target.split()
+        for name in names:
+            name_words = name.split()
+            if len(target_words) < 2 or len(target_words) != len(name_words):
+                continue
+            matches = [
+                max(((difflib.SequenceMatcher(None, word, candidate).ratio(), index)
+                     for index, candidate in enumerate(name_words)), default=(0.0, -1))
+                for word in target_words
+            ]
+            if min(match[0] for match in matches) >= 0.66 and len({match[1] for match in matches}) == len(matches):
+                score = max(score, min(1.0, sum(match[0] for match in matches) / len(matches) + 0.04))
         scored.append((score, entity))
     if not scored:
         return None

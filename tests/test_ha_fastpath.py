@@ -16,6 +16,7 @@ from hermes_voice_satellite.services import ServiceError
 STATES = [
     {"entity_id": "light.spot_bouda", "attributes": {"friendly_name": "Σποτ Βούδας"}},
     {"entity_id": "light.salon", "attributes": {"friendly_name": "Φως σαλονιού"}},
+    {"entity_id": "light.rail_dining", "attributes": {"friendly_name": "Ράγα τραπεζαρίας"}},
     {"entity_id": "switch.priza", "attributes": {"friendly_name": "Πρίζα γραφείου"}},
     {"entity_id": "cover.rolo_salon", "attributes": {"friendly_name": "Ρολό σαλονιού"}},
     {"entity_id": "sensor.temp", "attributes": {"friendly_name": "Θερμοκρασία"}},
@@ -82,6 +83,43 @@ def test_resolve_entity_wrong_domain_returns_none():
 def test_resolve_entity_low_score_returns_none():
     entities = [HAEntity("light.a", "Κουζίνα", "light")]
     command = HACommand("", "turn_on", "μπάνιο")
+    assert resolve_entity(command, entities) is None
+
+
+@pytest.mark.parametrize("text,service,entity", [
+    ("Αναψέ το σπότ βόδα", "turn_on", "light.spot_bouda"),
+    ("Σβήσε το σπονδ βούδα", "turn_off", "light.spot_bouda"),
+    ("Σβήστε τη ράγα τραπεζαρίας", "turn_off", "light.rail_dining"),
+])
+async def test_real_transcripts_call_expected_device(text, service, entity):
+    requests = []
+    async with _client(requests) as client:
+        reply = await HAFastPath("http://ha.local:8123", "tok", http_client=client).handle(text)
+    assert reply is not None
+    calls = [request for request in requests if request.url.path.startswith("/api/services/")]
+    assert len(calls) == 1
+    assert calls[0].url.path == f"/api/services/light/{service}"
+    import json
+    assert json.loads(calls[0].content)["entity_id"] == entity
+
+
+@pytest.mark.parametrize("verb,service", [
+    ("άναψε", "turn_on"), ("ανάψτε", "turn_on"), ("άνοιξε", "turn_on"), ("ανοίξτε", "turn_on"),
+    ("σβήσε", "turn_off"), ("σβήστε", "turn_off"), ("σβήσετε", "turn_off"), ("κλείσε", "turn_off"), ("κλείστε", "turn_off"),
+])
+def test_greek_imperatives_require_word_boundary(verb, service):
+    assert parse_ha_command(f"{verb} το φως") == HACommand("", service, "φως")
+    assert parse_ha_command(f"{verb}xyz το φως") is None
+
+
+def test_different_room_does_not_match_through_generic_device_word():
+    command = HACommand("", "turn_on", "lamp bedroom")
+    assert resolve_entity(command, [HAEntity("light.x", "lamp bathroom", "light")]) is None
+
+
+def test_distorted_names_remain_ambiguous():
+    entities = [HAEntity("light.a", "Σποτ Βούδας", "light"), HAEntity("light.b", "Σποτ Βούδα", "light")]
+    command = parse_ha_command("Σβήσε το σπονδ βούδα")
     assert resolve_entity(command, entities) is None
 
 
