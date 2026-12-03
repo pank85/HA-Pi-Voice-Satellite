@@ -16,8 +16,8 @@ from urllib.parse import urlparse
 
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "LITELLM_API_KEY")
-_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY", "HASS_TOKEN"})
+SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY")
+_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN"})
 _PLAIN_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:+=-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
@@ -45,6 +45,8 @@ _TOML_SECRET_KEYS: dict[tuple[str, str], str] = {
     ("satellite", "noise_psk"): "SATELLITE_NOISE_PSK",
     ("satellite", "password"): "SATELLITE_PASSWORD",
     ("hermes", "api_key"): "API_SERVER_KEY",
+    ("stt", "api_key"): "STT_API_KEY",
+    ("tts", "api_key"): "TTS_API_KEY",
 }
 
 
@@ -76,6 +78,8 @@ class Settings:
     tts_model: str = "tts-1"
     tts_length_scale: float = 1.15
     litellm_api_key: str | None = field(default=None, repr=False)
+    stt_api_key: str | None = field(default=None, repr=False)
+    tts_api_key: str | None = field(default=None, repr=False)
     request_timeout: float = 60.0
     max_capture_seconds: float = 30.0
     silence_seconds: float = 0.8
@@ -398,6 +402,8 @@ def _build_settings(
         tts_model=tts_model,
         tts_length_scale=tts_length_scale,
         litellm_api_key=litellm_api_key,
+        stt_api_key=env.get("STT_API_KEY", "").strip() or None,
+        tts_api_key=env.get("TTS_API_KEY", "").strip() or None,
         request_timeout=request_timeout,
         max_capture_seconds=max_capture_seconds,
         silence_seconds=silence_seconds,

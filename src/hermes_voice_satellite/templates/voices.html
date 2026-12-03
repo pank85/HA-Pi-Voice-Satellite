@@ -3,13 +3,13 @@
 {% block title %}Voices - Hermes Voice Satellite{% endblock %}
 {% block content %}
   {% if downloaded %}
-    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Settings &rarr; TTS voice - no restart needed.</div>
+    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Settings &rarr; TTS voice, then restart the satellite service to apply the change.</div>
   {% endif %}
   {% if error %}
     <div class="alert alert-err">{{ error }}</div>
   {% endif %}
   {% if not local_piper %}
-    <div class="alert alert-err">TTS goes through {{ tts_uri }} (LiteLLM/HTTP), not local Piper - voices here only matter if that upstream is routed to this Piper.</div>
+    <div class="alert alert-err">A remote TTS endpoint is selected; previews require local Piper.</div>
   {% endif %}
   {% if not voices_dir %}
     <div class="alert alert-err">Voices directory is not configured (PIPER_VOICES_DIR / --piper-voices-dir).</div>
@@ -21,6 +21,7 @@
       <div class="state-row">
         {% for voice in installed %}
           <span class="badge {% if voice == current_voice %}badge-active{% else %}badge-muted{% endif %}">{{ voice }}</span>
+          <button type="button" class="voice-preview" data-voice="{{ voice }}">Preview</button>
         {% endfor %}
       </div>
       <p class="hint">Active voice (Settings &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
@@ -34,7 +35,7 @@
     <h2>Available to download (el_GR)</h2>
     {% if available %}
       <p class="hint">Voices from the rhasspy/piper-voices repository. The medium quality is a good default; the
-        download is a few tens of MB and Piper picks the voice up per request.</p>
+        download is a few tens of MB. Restart the satellite service after changing the selected voice.</p>
       {% for voice in available %}
         <form method="post" action="/voices/download" class="actions" style="margin: 0.45rem 0;">
           <span>{{ voice }}</span>
@@ -49,4 +50,23 @@
       <p class="hint">Nothing new to offer (catalog unreachable, or every listed voice is already installed).</p>
     {% endif %}
   </section>
+  <audio id="voice-audio" controls hidden></audio>
+  <p id="preview-error" role="alert"></p>
+  <script>
+    document.querySelectorAll('.voice-preview').forEach(button => button.addEventListener('click', async () => {
+      const error = document.getElementById('preview-error');
+      error.textContent = '';
+      try {
+        const body = new URLSearchParams({voice: button.dataset.voice});
+        const response = await fetch('/voices/preview', {method: 'POST', body});
+        if (!response.ok) throw new Error('Preview unavailable');
+        const audio = document.getElementById('voice-audio');
+        if (audio.dataset.url) URL.revokeObjectURL(audio.dataset.url);
+        audio.dataset.url = URL.createObjectURL(await response.blob());
+        audio.src = audio.dataset.url;
+        audio.hidden = false;
+        await audio.play();
+      } catch (_) { error.textContent = 'Voice preview unavailable.'; }
+    }));
+  </script>
 {% endblock %}

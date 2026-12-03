@@ -32,66 +32,30 @@
     </section>
 
     <section class="card">
-      <h2>Speech-to-Text (Wyoming Whisper)</h2>
+      <h2>Speech-to-Text</h2>
       <div class="grid">
-        <div class="field">
-          <label for="stt_uri">STT URI</label>
-          <input id="stt_uri" name="stt_uri" type="text" required
-                 placeholder="tcp://127.0.0.1:10300" value="{{ values.stt.uri }}">
-          <p class="hint">Wyoming endpoint of the Whisper service, e.g. <code>tcp://host:10300</code>.</p>
+        <div class="field"><label for="stt_provider">Provider</label>
+          <select id="stt_provider" name="stt_provider"><option value="local" {% if values.stt.uri.startswith('tcp://') %}selected{% endif %}>Local Whisper</option><option value="http" {% if not values.stt.uri.startswith('tcp://') %}selected{% endif %}>OpenAI-compatible endpoint</option></select>
         </div>
-        <div class="field">
-          <label for="stt_model">Whisper model</label>
-          <input id="stt_model" name="stt_model" type="text" list="whisper-models" required
-                 value="{{ values.stt.model }}">
-          <datalist id="whisper-models">
-            <option value="tiny">
-            <option value="base">
-            <option value="small">
-            <option value="medium">
-            <option value="large-v3">
-          </datalist>
-          <p class="hint">Model size. Larger = more accurate but slower and more RAM. Downloaded automatically on first use.</p>
-        </div>
-        <div class="field">
-          <label for="stt_language">Whisper language</label>
-          <input id="stt_language" name="stt_language" type="text" required
-                 placeholder="el" value="{{ values.stt.language }}">
-          <p class="hint">ISO code of the spoken language (<code>el</code>, <code>en</code>) or <code>auto</code> to let Whisper detect it. Pinning it improves accuracy.</p>
-        </div>
+        <div class="field"><label for="stt_uri">Endpoint URL</label><input id="stt_uri" name="stt_uri" type="text" required value="{{ values.stt.uri }}"></div>
+        <div class="field" data-provider="stt:http"><label for="stt_model">Model</label><input id="stt_model" name="stt_model" type="text" value="{{ values.stt.model }}"></div>
+        <div class="field"><label for="stt_language">Language</label><input id="stt_language" name="stt_language" type="text" required value="{{ values.stt.language }}"></div>
+        <div class="field" data-provider="stt:http"><label for="stt_api_key">API key {% if secret_status.STT_API_KEY %}<span class="badge badge-ok">configured</span>{% endif %}</label><input id="stt_api_key" name="stt_api_key" type="password" value="" autocomplete="new-password" placeholder="Leave blank to keep existing key"></div>
       </div>
     </section>
-
     <section class="card">
-      <h2>Text-to-Speech (Wyoming Piper)</h2>
+      <h2>Text-to-Speech</h2>
       <div class="grid">
-        <div class="field">
-          <label for="tts_uri">TTS URI</label>
-          <input id="tts_uri" name="tts_uri" type="text" required
-                 placeholder="tcp://127.0.0.1:10200" value="{{ values.tts.uri }}">
-          <p class="hint">Wyoming endpoint of the Piper service, e.g. <code>tcp://host:10200</code>.</p>
+        <div class="field"><label for="tts_provider">Provider</label>
+          <select id="tts_provider" name="tts_provider"><option value="local" {% if values.tts.uri.startswith('tcp://') %}selected{% endif %}>Local Piper</option><option value="http" {% if not values.tts.uri.startswith('tcp://') %}selected{% endif %}>OpenAI-compatible endpoint</option></select>
         </div>
-        <div class="field">
-          <label for="tts_voice">Piper voice</label>
-          <input id="tts_voice" name="tts_voice" type="text" required
-                 value="{{ values.tts.voice }}">
-          <p class="hint">Voice id as <code>language-speaker-quality</code>, e.g. <code>el_GR-rapunzelina-medium</code>. Downloaded on first use.</p>
-        </div>
-        <div class="field">
-          <label for="tts_model">TTS model (LiteLLM)</label>
-          <input id="tts_model" name="tts_model" type="text" required
-                 value="{{ values.tts.model }}">
-          <p class="hint">Model name sent to an HTTP (LiteLLM/OpenAI-compatible) TTS endpoint, e.g. <code>tts-model</code>. Ignored for Wyoming Piper.</p>
-        </div>
-        <div class="field">
-          <label for="tts_length_scale">Piper length scale</label>
-          <input id="tts_length_scale" name="tts_length_scale" type="number" step="0.05" min="0.1" required
-                 value="{{ values.tts.length_scale }}">
-          <p class="hint">Speaking speed. <code>1.0</code> is the voice's normal pace; higher is slower, lower is faster.</p>
-        </div>
+        <div class="field"><label for="tts_uri">Endpoint URL</label><input id="tts_uri" name="tts_uri" type="text" required value="{{ values.tts.uri }}"></div>
+        <div class="field"><label for="tts_voice">Voice</label><input id="tts_voice" name="tts_voice" type="text" required value="{{ values.tts.voice }}"></div>
+        <div class="field" data-provider="tts:http"><label for="tts_model">Model</label><input id="tts_model" name="tts_model" type="text" value="{{ values.tts.model }}"></div>
+        <div class="field" data-provider="tts:local"><label for="tts_length_scale">Length scale</label><input id="tts_length_scale" name="tts_length_scale" type="number" step="0.05" min="0.1" value="{{ values.tts.length_scale }}"></div>
+        <div class="field" data-provider="tts:http"><label for="tts_api_key">API key {% if secret_status.TTS_API_KEY %}<span class="badge badge-ok">configured</span>{% endif %}</label><input id="tts_api_key" name="tts_api_key" type="password" value="" autocomplete="new-password" placeholder="Leave blank to keep existing key"></div>
       </div>
     </section>
-
     <section class="card">
       <h2>Hermes API</h2>
       <div class="grid">
@@ -184,19 +148,6 @@
                  autocomplete="new-password" placeholder="Enter new PSK to update">
           <p class="hint">Shared Noise PSK for the encrypted connection to the satellite. Must match the one in the firmware secrets.</p>
         </div>
-        <div class="field">
-          <label for="litellm_api_key">
-            LITELLM_API_KEY
-            {% if secret_status.LITELLM_API_KEY %}
-              <span class="badge badge-ok">configured</span>
-            {% else %}
-              <span class="badge badge-muted">not set</span>
-            {% endif %}
-          </label>
-          <input id="litellm_api_key" name="litellm_api_key" type="password" value=""
-                 autocomplete="new-password" placeholder="Enter new LiteLLM key to update">
-          <p class="hint">Bearer key for HTTP STT/TTS endpoints (LiteLLM). Use a virtual key scoped to the audio models, never the master key.</p>
-        </div>
       </div>
     </section>
 
@@ -207,4 +158,18 @@
       <button type="submit">Save settings</button>
     </div>
   </form>
+  <style>[data-provider][hidden] { display: none; }</style>
+  <script>
+    for (const kind of ["stt", "tts"]) {
+      const provider = document.getElementById(kind + "_provider");
+      const endpoint = document.getElementById(kind + "_uri");
+      const local = kind === "stt" ? "tcp://127.0.0.1:10300" : "tcp://127.0.0.1:10200";
+      function update(change) {
+        document.querySelectorAll('[data-provider^="' + kind + ':"]').forEach(el => { el.hidden = el.dataset.provider !== kind + ":" + provider.value; });
+        if (change) endpoint.value = provider.value === "local" ? local : "http://127.0.0.1:8000/v1";
+      }
+      provider.addEventListener("change", () => update(true));
+      update(false);
+    }
+  </script>
 {% endblock %}

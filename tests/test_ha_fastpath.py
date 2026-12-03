@@ -162,3 +162,27 @@ async def test_handle_service_failure_raises_service_error():
     )
     with pytest.raises(ServiceError):
         await fastpath.handle("άναψε το σποτ βούδα")
+
+@pytest.mark.parametrize("text,service,target", [
+    ("turn the office lamp on", "turn_on", "office lamp"),
+    ("switch the office lamp off", "turn_off", "office lamp"),
+    ("please turn on the office lamp", "turn_on", "office lamp"),
+    ("turn off the kitchen lights please", "turn_off", "kitchen lights"),
+])
+def test_english_on_off_variants(text, service, target):
+    assert parse_ha_command(text) == HACommand("", service, target)
+
+def test_english_generic_device_matching():
+    command = parse_ha_command("turn on the bedroom bulbs")
+    assert resolve_entity(command, [HAEntity("light.bedroom", "Bedroom lamp", "light")]).entity_id == "light.bedroom"
+
+@pytest.mark.parametrize("text", ["turn the light on and off", "turn on the light off", "turn on", "turn offbeat"])
+def test_english_unsafe_or_incomplete_commands_fall_back(text):
+    assert parse_ha_command(text) is None
+
+@pytest.mark.parametrize("text,expected", [
+    ("turn on the bedroom light to 50 percent", None),
+    ("turn on the cover bedroom to 50 percent", HACommand("cover", "set_cover_position", "bedroom", 50)),
+])
+def test_english_percent_commands_do_not_become_on_off_commands(text, expected):
+    assert parse_ha_command(text) == expected

@@ -322,7 +322,8 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     assert read_secret_status(env_file) == {
         "API_SERVER_KEY": False,
         "SATELLITE_NOISE_PSK": False,
-        "LITELLM_API_KEY": False,
+        "STT_API_KEY": False,
+        "TTS_API_KEY": False,
     }
 
     write_env_secrets(
@@ -336,7 +337,8 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     assert read_secret_status(env_file) == {
         "API_SERVER_KEY": True,
         "SATELLITE_NOISE_PSK": True,
-        "LITELLM_API_KEY": False,
+        "STT_API_KEY": False,
+        "TTS_API_KEY": False,
     }
 
     # Updating one secret while leaving the other blank keeps the other intact.
@@ -359,3 +361,11 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as exc_info:
         write_env_secrets(env_file, {"API_SERVER_KEY": "bad-secret\nINJECTED=1"})
     assert "bad-secret" not in str(exc_info.value)
+
+
+def test_speech_api_keys_are_separate_and_hidden() -> None:
+    settings = load_settings(environ={**_base_env(), "STT_API_KEY": "stt-secret", "TTS_API_KEY": "tts-secret"})
+    assert settings.stt_api_key == "stt-secret"
+    assert settings.tts_api_key == "tts-secret"
+    assert "stt-secret" not in repr(settings)
+    assert "tts-secret" not in repr(settings)

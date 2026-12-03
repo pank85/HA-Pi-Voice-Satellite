@@ -26,6 +26,7 @@ from . import __version__
 from .config import (
     SUPPORTED_SAMPLE_RATES,
     ConfigError,
+    Settings,
     default_non_secret_values,
     load_settings,
     load_toml_values,
@@ -35,7 +36,7 @@ from .config import (
     write_settings_toml,
 )
 from .device_control import list_device_controls, set_device_control
-from .services import HermesChat, ServiceError
+from .services import HermesChat, ServiceError, WyomingTTS, _encode_wav
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 
 DEFAULT_UI_HOST = "127.0.0.1"
@@ -266,9 +267,24 @@ def piper_voice_urls(name: str) -> list[str]:
 
 def list_installed_voices(voices_dir: Path) -> list[str]:
     try:
-        return sorted(path.name[: -len(".onnx")] for path in voices_dir.glob("*.onnx"))
+        return sorted(path.name[: -len(".onnx")] for path in voices_dir.glob("*.onnx") if path.with_name(path.name + ".json").is_file())
     except OSError:
         return []
+
+
+def list_incomplete_voices(voices_dir: Path) -> list[str]:
+    names = set()
+    for path in voices_dir.glob("*.onnx*"):
+        name = path.name
+        if name.endswith(".onnx.json"):
+            name = name[:-len(".onnx.json")]
+        elif name.endswith(".onnx"):
+            name = name[:-len(".onnx")]
+        else:
+            continue
+        if _PIPER_VOICE_NAME.fullmatch(name):
+            names.add(name)
+    return sorted(names - set(list_installed_voices(voices_dir)))
 
 
 async def fetch_available_voices(
@@ -448,7 +464,8 @@ def create_app(
         log_level: str = Form(""),
         api_server_key: str = Form(""),
         satellite_noise_psk: str = Form(""),
-        litellm_api_key: str = Form(""),
+        stt_api_key: str = Form(""),
+        tts_api_key: str = Form(""),
     ) -> Response:
         # Preserve non-form service settings (timeouts, reconnect bounds) from existing TOML or defaults.
         base_values, _ = _load_values_for_view(config_file)
@@ -475,7 +492,7 @@ def create_app(
                 "length_scale": tts_length_scale,
             },
             "homeassistant": {
-                **base_values.get("homeassistant", {}),
+                **{k: v for k, v in base_values.get("homeassistant", {}).items() if v != ""},
             },
             "service": {
                 **base_values["service"],
@@ -489,7 +506,8 @@ def create_app(
         secret_updates = {
             "API_SERVER_KEY": api_server_key,
             "SATELLITE_NOISE_PSK": satellite_noise_psk,
-            "LITELLM_API_KEY": litellm_api_key,
+            "STT_API_KEY": stt_api_key,
+            "TTS_API_KEY": tts_api_key,
         }
 
         try:
@@ -559,6 +577,7 @@ def create_app(
                     ]
             except httpx.HTTPError:
                 available = []
+            available = sorted(set(available) | set(list_incomplete_voices(resolved_voices_dir)))
         installed_page = _page(installed, request, "installed_page")
         available_page = _page(available, request, "available_page")
         values, _ = _load_values_for_view(config_file)
@@ -581,6 +600,23 @@ def create_app(
             },
             headers=_NO_STORE_HEADERS,
         )
+
+    @app.post("/voices/preview")
+    async def voices_preview(voice: str = Form("")) -> Response:
+        if resolved_voices_dir is None or not _PIPER_VOICE_NAME.fullmatch(voice) or voice not in list_installed_voices(resolved_voices_dir):
+            return Response("Voice is not installed", status_code=400, headers=_NO_STORE_HEADERS)
+        values, _ = _load_values_for_view(config_file)
+        uri = str(values["tts"]["uri"])
+        if not uri.startswith("tcp://"):
+            return Response("Local Piper is not selected", status_code=400, headers=_NO_STORE_HEADERS)
+        if uri == Settings(satellite_host="localhost", hermes_api_key="").tts_uri:
+            uri = os.environ.get("PIPER_PREVIEW_URI", uri)
+        settings = Settings(satellite_host="localhost", hermes_api_key="", tts_uri=uri)
+        try:
+            audio = await WyomingTTS(settings).synthesize_raw("Hello, this is a voice preview.", voice=voice)
+        except ServiceError:
+            return Response("Piper preview failed", status_code=502, headers=_NO_STORE_HEADERS)
+        return Response(_encode_wav(audio), media_type="audio/wav", headers=_NO_STORE_HEADERS)
 
     @app.post("/voices/download")
     async def voices_download(voice: str = Form(""), installed_page: int = Form(1, ge=1), available_page: int = Form(1, ge=1)) -> Response:

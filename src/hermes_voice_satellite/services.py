@@ -566,8 +566,8 @@ class LiteLLMSTT:
             raise ServiceError("LiteLLM STT HTTP client is closed", stage="stt")
 
         headers = {}
-        if self._settings.litellm_api_key:
-            headers["Authorization"] = f"Bearer {self._settings.litellm_api_key}"
+        if self._settings.stt_api_key:
+            headers["Authorization"] = f"Bearer {self._settings.stt_api_key}"
         data = {
             "model": self._settings.stt_model,
             "response_format": "json",
@@ -659,8 +659,8 @@ class LiteLLMTTS:
             raise ServiceError("LiteLLM TTS HTTP client is closed", stage="tts")
 
         headers = {"Content-Type": "application/json", "Accept": "audio/wav"}
-        if self._settings.litellm_api_key:
-            headers["Authorization"] = f"Bearer {self._settings.litellm_api_key}"
+        if self._settings.tts_api_key:
+            headers["Authorization"] = f"Bearer {self._settings.tts_api_key}"
         payload = {
             "model": self._settings.tts_model,
             "input": phrase,

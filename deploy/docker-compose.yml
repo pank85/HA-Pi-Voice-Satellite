@@ -6,9 +6,21 @@
 # (or the container service names whisper:10300 / piper:10200 on the compose network).
 # All published host ports are pinned to 127.0.0.1.
 services:
+  piper-volume-init:
+    image: pank85/hermes-voice-satellite:latest
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["chown 10001:10001 /piper-data && chmod u+rwx /piper-data"]
+    volumes:
+      - piper-data:/piper-data
+    restart: "no"
+
   piper:
     image: rhasspy/wyoming-piper:latest
     container_name: piper
+    depends_on:
+      piper-volume-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     command: ["--voice", "el_GR-rapunzelina-medium", "--length-scale", "1.15"]
     ports:
@@ -42,6 +54,11 @@ services:
       dockerfile: Dockerfile
     image: pank85/hermes-voice-satellite:latest
     container_name: hermes-voice-satellite-ui
+    depends_on:
+      piper-volume-init:
+        condition: service_completed_successfully
+    environment:
+      PIPER_PREVIEW_URI: tcp://piper:10200
     restart: unless-stopped
     entrypoint: ["hermes-voice-satellite-ui"]
     command:
@@ -57,10 +74,13 @@ services:
       - "/config/satellite.log"
       - "--status-file"
       - "/config/status.json"
+      - "--piper-voices-dir"
+      - "/piper-data"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - config:/config:rw
+      - piper-data:/piper-data:rw
     logging:
       driver: json-file
       options:

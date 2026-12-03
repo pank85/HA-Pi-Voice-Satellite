@@ -77,7 +77,8 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
         'name="log_level"',
         'name="api_server_key"',
         'name="satellite_noise_psk"',
-        'name="litellm_api_key"',
+        'name="stt_api_key"',
+        'name="tts_api_key"',
     ):
         assert field_name in html
     assert "restart" not in html.lower()
@@ -170,7 +171,8 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         assert body["secrets"] == {
             "API_SERVER_KEY": True,
             "SATELLITE_NOISE_PSK": True,
-            "LITELLM_API_KEY": False,
+            "STT_API_KEY": False,
+        "TTS_API_KEY": False,
         }
 
         # Saving again with empty secret inputs must preserve existing secrets.
@@ -516,3 +518,109 @@ async def test_voice_download_fails_cleanly_without_directory(tmp_path: Path) ->
         with pytest.raises(ConfigError):
             await download_piper_voice(missing, "el_GR-joy-medium", client=client)
     assert not missing.exists()
+
+
+async def test_speech_providers_and_separate_write_only_keys(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        page = await client.get("/")
+        assert 'name="stt_provider"' in page.text
+        assert 'name="tts_provider"' in page.text
+        assert "LiteLLM" not in page.text
+        response = await client.post("/settings", data=_valid_form(stt_api_key="secret-stt", tts_api_key="secret-tts"))
+        assert response.status_code == 303
+        page = await client.get("/")
+        assert "secret-stt" not in page.text and "secret-tts" not in page.text
+    assert "secret-stt" in env.read_text() and "secret-tts" in env.read_text()
+    assert "secret-stt" not in cfg.read_text() and "secret-tts" not in cfg.read_text()
+
+
+async def test_local_voice_preview_is_generated_server_side(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_voice_satellite.audio import PCM
+    import hermes_voice_satellite.ui as ui
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "en_US-lessac-medium.onnx").write_bytes(b"model")
+    (voices / "en_US-lessac-medium.onnx.json").write_text("{}")
+    called = []
+    class FakeTTS:
+        def __init__(self, settings: Any) -> None:
+            called.append(settings.tts_uri)
+        async def synthesize_raw(self, text: str, *, voice: str | None = None) -> PCM:
+            called.append(voice)
+            return PCM(audio=b"\0\0" * 100, rate=16000)
+    monkeypatch.setattr(ui, "WyomingTTS", FakeTTS, raising=False)
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env", piper_voices_dir=voices)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/voices/preview", data={"voice": "en_US-lessac-medium"})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content.startswith(b"RIFF")
+    assert called == ["tcp://127.0.0.1:10200", "en_US-lessac-medium"]
+
+
+async def test_partial_voice_download_is_not_installed_and_can_be_retried(tmp_path: Path) -> None:
+    from hermes_voice_satellite.ui import download_piper_voice, list_installed_voices
+    (tmp_path / "el_GR-joy-medium.onnx").write_bytes(b"existing")
+    assert list_installed_voices(tmp_path) == []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"{}"))) as client:
+        await download_piper_voice(tmp_path, "el_GR-joy-medium", client=client)
+    assert list_installed_voices(tmp_path) == ["el_GR-joy-medium"]
+    assert (tmp_path / "el_GR-joy-medium.onnx").read_bytes() == b"existing"
+
+
+async def test_preview_bridge_overrides_only_default_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_voice_satellite.audio import PCM
+    import hermes_voice_satellite.ui as ui
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "en_US-lessac-medium.onnx").write_bytes(b"model")
+    (voices / "en_US-lessac-medium.onnx.json").write_text("{}")
+    seen = []
+    class FakeTTS:
+        def __init__(self, settings: Any) -> None:
+            seen.append(settings.tts_uri)
+        async def synthesize_raw(self, text: str, *, voice: str | None = None) -> PCM:
+            return PCM(audio=b"\0\0" * 100, rate=16000)
+    monkeypatch.setenv("PIPER_PREVIEW_URI", "tcp://piper:10200")
+    monkeypatch.setattr(ui, "WyomingTTS", FakeTTS)
+    cfg = tmp_path / "satellite.toml"
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env", piper_voices_dir=voices)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        assert (await client.post("/voices/preview", data={"voice": "en_US-lessac-medium"})).status_code == 200
+        write_settings_toml(cfg, {"satellite": {"host": "example"}, "tts": {"uri": "tcp://remote:10200"}})
+        assert (await client.post("/voices/preview", data={"voice": "en_US-lessac-medium"})).status_code == 200
+    assert seen == ["tcp://piper:10200", "tcp://remote:10200"]
+
+
+async def test_partial_voice_is_offered_for_retry_when_catalog_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hermes_voice_satellite.ui as ui
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "en_US-lessac-medium.onnx").write_bytes(b"model")
+    async def no_catalog(*args: Any, **kwargs: Any) -> list[str]:
+        return []
+    monkeypatch.setattr(ui, "fetch_available_voices", no_catalog)
+    app = create_app(config_path=tmp_path / "config", env_path=tmp_path / ".env", piper_voices_dir=voices)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/voices")
+    assert 'name="voice" value="en_US-lessac-medium"' in response.text
+    assert "restart the satellite service" in response.text.lower()
+    assert "no restart needed" not in response.text.lower()
+
+
+def test_compose_provisions_shared_piper_volume_for_ui() -> None:
+    import subprocess
+    import shutil
+    if not shutil.which("docker"):
+        pytest.skip("Docker Compose is not installed")
+    compose = Path(__file__).resolve().parents[1] / "deploy" / "docker-compose.yml"
+    if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
+        pytest.skip("Docker Compose plugin is not installed")
+    result = subprocess.run(["docker", "compose", "-f", str(compose), "config", "--format", "json"], capture_output=True, text=True, check=True)
+    services = json.loads(result.stdout)["services"]
+    assert services["piper-volume-init"]["user"] == "0:0"
+    assert services["ui"]["depends_on"]["piper-volume-init"]["condition"] == "service_completed_successfully"
+    assert services["ui"]["environment"]["PIPER_PREVIEW_URI"] == "tcp://piper:10200"

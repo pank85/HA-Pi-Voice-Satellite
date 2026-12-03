@@ -30,7 +30,7 @@ _COVER_CLOSE_WORDS = ("κατεβασε", "κατεβαστε", "close the cover
 _PERCENT_MARKERS = ("τοις εκατό", "τοις εκατο", "%", "percent")
 # Generic device words: dropped when matching so "το φως βούδα" finds "Σποτ Βούδας".
 _GENERIC_WORDS = frozenset(
-    {"φως", "φωτα", "light", "lights", "lamp", "λαμπα", "λαμπακι", "switch", "πριζα", "διακοπτης", "ρολο", "ρολα", "τεντα", "cover", "shutter"}
+    {"φως", "φωτα", "light", "lights", "lamp", "lamps", "bulb", "bulbs", "λαμπα", "λαμπακι", "switch", "switches", "plug", "plugs", "πριζα", "διακοπτης", "ρολο", "ρολα", "τεντα", "cover", "shutter"}
 )
 
 
@@ -113,6 +113,19 @@ def parse_ha_command(text: str) -> HACommand | None:
         else:
             return None
         return HACommand("cover", "set_cover_position", _strip_articles(target.strip()), position=percent)
+    english = normalized.removeprefix("please ").removesuffix(" please")
+    words = english.split()
+    if words and words[0] in {"turn", "switch"}:
+        if len(words) >= 2 and words[1] in {"on", "off"}:
+            action, target_words = words[1], words[2:]
+        elif len(words) >= 3 and words[-1] in {"on", "off"}:
+            action, target_words = words[-1], words[1:-1]
+        else:
+            return None
+        if not target_words or any(word in {"on", "off", "and"} for word in target_words):
+            return None
+        target = _strip_articles(" ".join(target_words))
+        return HACommand("", f"turn_{action}", target) if target else None
     for word in _ON_WORDS:
         if _starts_with_word(_normalize(word)):
             return HACommand("", "turn_on", _target_after(_normalize(word), normalized))

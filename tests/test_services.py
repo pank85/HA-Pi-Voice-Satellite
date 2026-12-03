@@ -937,3 +937,18 @@ async def test_hermes_chat_sends_system_message_first() -> None:
     body = json.loads(captured[0].content.decode("utf-8"))
     assert body["messages"][0] == {"role": "system", "content": "μίλα σύντομα"}
     assert body["messages"][1] == {"role": "user", "content": "ερώτηση"}
+
+
+async def test_http_speech_adapters_use_their_own_keys() -> None:
+    from hermes_voice_satellite.services import LiteLLMSTT, LiteLLMTTS, _encode_wav
+    seen = []
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("authorization")))
+        if request.url.path.endswith("transcriptions"):
+            return httpx.Response(200, json={"text": "hello"})
+        return httpx.Response(200, content=_encode_wav(_sine_pcm(16000, 0.1)))
+    settings = _make_settings(stt_uri="http://localhost/v1", tts_uri="http://localhost/v1", stt_api_key="stt-key", tts_api_key="tts-key", litellm_api_key="old-key")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await LiteLLMSTT(settings, http_client=client).transcribe(_sine_pcm(16000, 0.1)) == "hello"
+        await LiteLLMTTS(settings, http_client=client).synthesize("hello")
+    assert seen == [("/v1/audio/transcriptions", "Bearer stt-key"), ("/v1/audio/speech", "Bearer tts-key")]
