@@ -213,8 +213,12 @@ class HermesChat:
     async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         await self.aclose()
 
-    async def complete(self, text: str) -> str:
-        """Send a single user message to Hermes and return non-empty reply text."""
+    async def complete(self, text: str, *, system: str | None = None) -> str:
+        """Send a user message to Hermes and return non-empty reply text.
+
+        ``system`` prepends a system message for this request only (the
+        satellite uses it to ask for short, speakable answers).
+        """
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         prompt = text.strip()
@@ -233,9 +237,13 @@ class HermesChat:
         if self._settings.hermes_session_id:
             # Continue the same Hermes session across turns (and across the UI).
             headers["X-Hermes-Session-Id"] = self._settings.hermes_session_id
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
         payload = {
             "model": self._settings.hermes_model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "stream": False,
         }
 

@@ -20,7 +20,7 @@ class STTAdapter(Protocol):
 class ChatAdapter(Protocol):
     """Chat completion adapter boundary."""
 
-    async def complete(self, text: str) -> str: ...
+    async def complete(self, text: str, *, system: str | None = None) -> str: ...
 
 
 class TTSAdapter(Protocol):
@@ -31,6 +31,13 @@ class TTSAdapter(Protocol):
 
 StageCallback = Callable[[str, str | None], None]
 AudioCallback = Callable[[PCM], Awaitable[None]]
+
+# The answer is spoken by the satellite speaker, so ask for speakable output.
+VOICE_STYLE_PROMPT = (
+    "Η απάντησή σου θα ακουστεί από ηχείο ως ομιλία (TTS). "
+    "Απάντα σύντομα (2-4 προτάσεις), σε φυσικό προφορικό λόγο, "
+    "χωρίς URLs, logs, κώδικα, πίνακες, markdown ή emoji."
+)
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?;·…])\s+|\n+")
 DEFAULT_SPEECH_CHUNK_CHARS = 400
@@ -110,7 +117,7 @@ class ConversationPipeline:
 
         if on_stage is not None:
             on_stage("intent_start", None)
-        raw_reply = await self._chat.complete(transcript)
+        raw_reply = await self._chat.complete(transcript, system=VOICE_STYLE_PROMPT)
         if not isinstance(raw_reply, str):
             raise ServiceError("Chat adapter returned non-text reply", stage="hermes")
         reply = raw_reply.strip()

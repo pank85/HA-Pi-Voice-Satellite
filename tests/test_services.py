@@ -920,3 +920,20 @@ async def test_hermes_chat_input_bounds_and_context_manager() -> None:
         assert owned_chat._client.is_closed is False  # noqa: SLF001
     assert owned_chat._client.is_closed is True  # noqa: SLF001
 
+
+
+async def test_hermes_chat_sends_system_message_first() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        chat = HermesChat(_make_settings(), http_client=http_client)
+        await chat.complete("ερώτηση", system="μίλα σύντομα")
+        await chat.aclose()
+
+    body = json.loads(captured[0].content.decode("utf-8"))
+    assert body["messages"][0] == {"role": "system", "content": "μίλα σύντομα"}
+    assert body["messages"][1] == {"role": "user", "content": "ερώτηση"}

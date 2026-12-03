@@ -403,7 +403,7 @@ async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monke
         def __init__(self, settings) -> None:
             calls["session_id"] = settings.hermes_session_id
 
-        async def complete(self, text: str) -> str:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
             calls["text"] = text
             return "Η απάντηση"
 

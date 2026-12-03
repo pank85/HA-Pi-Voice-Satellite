@@ -198,7 +198,7 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
             return "Γεια σου Ερμή"
 
     class FakeChat:
-        async def complete(self, text: str) -> str:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
             assert text == "Γεια σου Ερμή"
             return "Καλημέρα φίλε"
 
@@ -1170,7 +1170,7 @@ async def test_empty_transcript_and_empty_reply_end_run_without_playback() -> No
             return "   "
 
     class UnusedChat:
-        async def complete(self, text: str) -> str:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
             raise AssertionError("chat must not run on empty transcript")
 
     class UnusedTTS:
@@ -1220,7 +1220,7 @@ async def test_long_reply_is_spoken_in_chunks_progressively() -> None:
             return "ερώτηση"
 
     class FakeChat:
-        async def complete(self, text: str) -> str:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
             return reply
 
     class FakeTTS:

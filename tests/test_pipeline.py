@@ -9,7 +9,7 @@ from unittest.mock import create_autospec
 import pytest
 
 from hermes_voice_satellite.audio import PCM
-from hermes_voice_satellite.pipeline import ConversationPipeline
+from hermes_voice_satellite.pipeline import VOICE_STYLE_PROMPT, ConversationPipeline
 from hermes_voice_satellite.services import HermesChat, ServiceError, WyomingSTT, WyomingTTS
 
 
@@ -36,7 +36,7 @@ class FakeChat:
         self.error = error
         self.calls: list[str] = []
 
-    async def complete(self, text: str) -> str:
+    async def complete(self, text: str, *, system: str | None = None) -> str:
         self.calls.append(text)
         if self.error is not None:
             raise self.error
@@ -66,7 +66,7 @@ async def test_pipeline_ordered_happy_path_and_greek_unicode() -> None:
             return "  Γεια σου Ερμή  "
 
     class OrderedChat:
-        async def complete(self, text: str) -> str:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
             order.append(f"chat:{text}")
             return "  Καλημέρα! Τι κάνεις;  "
 
@@ -114,7 +114,7 @@ async def test_pipeline_with_real_adapter_autospecs() -> None:
 
     assert result == output_pcm
     stt.transcribe.assert_awaited_once_with(input_pcm)
-    chat.complete.assert_awaited_once_with("check status")
+    chat.complete.assert_awaited_once_with("check status", system=VOICE_STYLE_PROMPT)
     tts.synthesize.assert_awaited_once_with("all green")
 
 
@@ -197,7 +197,7 @@ async def test_pipeline_propagates_service_error_and_cancellation() -> None:
     assert tts.calls == []
 
     class CancellingChat:
-        async def complete(self, text: str) -> str:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
             raise asyncio.CancelledError()
 
     cancel_pipeline = ConversationPipeline(FakeSTT("hi"), CancellingChat(), tts)
@@ -261,3 +261,18 @@ async def test_pipeline_chunked_mode_propagates_tts_error() -> None:
     with pytest.raises(ServiceError):
         await pipeline.respond(_sample_pcm(), on_audio=on_audio)
     assert played == []
+
+
+async def test_pipeline_marks_answer_for_tts_style() -> None:
+    from hermes_voice_satellite.pipeline import VOICE_STYLE_PROMPT
+
+    seen: list[str | None] = []
+
+    class RecordingChat:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
+            seen.append(system)
+            return "Ok."
+
+    pipeline = ConversationPipeline(FakeSTT("q"), RecordingChat(), FakeTTS())
+    await pipeline.respond(_sample_pcm())
+    assert seen == [VOICE_STYLE_PROMPT]
