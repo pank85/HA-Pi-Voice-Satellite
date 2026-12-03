@@ -33,7 +33,9 @@ Assistant dependency.
 - **Clean playback**: absolute-deadline pacing with a 100 ms prefill, so the device buffer neither starves nor overflows.
 - **Resilient**: exponential reconnect backoff, graceful shutdown, sanitized single-line JSON logs.
 - **Configurable**: TOML file plus environment overrides, optional local Web UI (`127.0.0.1:8080`); secrets are environment-only (`0600`).
-- **Tested**: 175 mocked unit tests, no live hardware needed.
+- **HA fast path**: simple device commands ("άναψε το φως", "ρολό στο 80%") go straight to the Home Assistant REST API, no LLM round-trip.
+- **Speakable replies**: Hermes gets a per-request system prompt with the reply language, and a short spoken acknowledgement ("Το κοιτάζω.") plays while it thinks.
+- **Tested**: 211 mocked unit tests, no live hardware needed.
 
 ## Repository layout
 
@@ -111,6 +113,14 @@ ESPHome satellite mic (16 kHz, 16-bit LE mono PCM)
   -> Wyoming TTS (isolated TCP connection per turn, resampled to OUTPUT_SAMPLE_RATE)
   -> ESPHome native API speaker (TTS_STREAM_START -> paced 1024 B raw PCM -> TTS_STREAM_END)
 ```
+
+### Home Assistant fast path (optional)
+
+With `[homeassistant].url` and `HASS_TOKEN` configured, every transcript is first matched against a small command grammar (Greek and English: turn on/off, open/close covers, cover position) before Hermes is called. When exactly one entity matches the spoken name with high confidence, the service calls the Home Assistant REST API directly and speaks a short confirmation - typically 2-3 seconds end to end instead of a full LLM turn. Ambiguous or unmatched commands fall back to Hermes unchanged.
+
+### Reply language and the TTS prompt
+
+Every Hermes request carries a system prompt saying the answer will be spoken: 2-4 short sentences in `[hermes].reply_language`, plain sentences only - no URLs, markdown, bullets, emoji or symbols TTS cannot pronounce. Whisper language can stay `auto` (Greek and English input) while the reply language stays fixed.
 
 ### Scope and non-goals
 
@@ -196,12 +206,15 @@ built-in defaults  <  optional TOML file (--config)  <  environment variables
 | `satellite_password` | `SATELLITE_PASSWORD` | *(env only)* | `None` | legacy API password, never logged |
 | `stt_uri` | `STT_URI` | `[stt].uri` | `tcp://127.0.0.1:10300` | `tcp://` with explicit port |
 | `stt_model` | `STT_MODEL` | `[stt].model` | `small` | Whisper model name |
-| `stt_language` | `STT_LANGUAGE` | `[stt].language` | `el` | Whisper language code |
+| `stt_language` | `STT_LANGUAGE` | `[stt].language` | `el` | Whisper language code, or `auto` to let Whisper detect it (Greek + English input) |
 | `tts_uri` | `TTS_URI` | `[tts].uri` | `tcp://127.0.0.1:10200` | `tcp://` with explicit port |
 | `tts_voice` | `TTS_VOICE` | `[tts].voice` | `el_GR-rapunzelina-medium` | Piper voice name |
 | `tts_length_scale` | `TTS_LENGTH_SCALE` | `[tts].length_scale` | `1.15` | Piper speaking pace (positive float) |
 | `hermes_base_url` | `HERMES_BASE_URL` | `[hermes].base_url` | `http://127.0.0.1:8642/v1` | `/chat/completions` appended once |
 | `hermes_model` | `HERMES_MODEL` | `[hermes].model` | `hermes-agent` | non-empty |
+| `reply_language` | `HERMES_REPLY_LANGUAGE` | `[hermes].reply_language` | `el` | language Hermes answers in, even when STT is `auto` |
+| `ha_url` | `HASS_URL` | `[homeassistant].url` | `http://127.0.0.1:8123` | Home Assistant base URL for the fast path |
+| `ha_token` | `HASS_TOKEN` | *(env only)* | `None` | HA long-lived token, never logged; fast path is off without it |
 | `hermes_api_key` | `API_SERVER_KEY` | *(env only)* | *(required)* | Bearer token, never logged |
 | `request_timeout` | `REQUEST_TIMEOUT` | `[service].request_timeout` | `60.0` | positive seconds |
 | `max_capture_seconds` | `MAX_CAPTURE_SECONDS` | `[service].max_capture_seconds` | `30.0` | positive seconds |
@@ -233,6 +246,11 @@ length_scale = 1.15
 # loopback by default; set a LAN host if Hermes runs elsewhere
 base_url = "http://127.0.0.1:8642/v1"
 model = "hermes-agent"
+reply_language = "el"
+
+[homeassistant]
+# optional: direct device commands without the LLM (token in HASS_TOKEN)
+url = "http://127.0.0.1:8123"
 
 [service]
 silence_seconds = 0.8
