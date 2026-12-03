@@ -6,13 +6,17 @@ import argparse
 import json
 import logging
 import os
+import re
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -220,6 +224,113 @@ def _ensure_ring_handler() -> LogRingHandler:
     return _SHARED_RING_HANDLER
 
 
+_PIPER_VOICE_NAME = re.compile(
+    r"^(?P<lang>[a-z]{2,3}_[A-Z]{2})-(?P<speaker>[a-z0-9_]+)-(?P<quality>x_low|low|medium|high)$"
+)
+_PIPER_HF_API = "https://huggingface.co/api/models/rhasspy/piper-voices/tree/main"
+_PIPER_HF_DOWNLOAD = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+MAX_VOICE_FILE_BYTES = 200 * 1024 * 1024
+CATALOG_TTL_SECONDS = 600.0
+_catalog_cache: dict[str, tuple[float, list[str]]] = {}
+
+
+def piper_voice_urls(name: str) -> list[str]:
+    """Map a validated voice name to its HuggingFace (.onnx, .onnx.json) URLs."""
+    match = _PIPER_VOICE_NAME.fullmatch(name)
+    if match is None:
+        raise ConfigError("Invalid piper voice name (expected e.g. el_GR-joy-medium)")
+    lang = match.group("lang")
+    iso = lang.split("_")[0]
+    rel = f"{iso}/{lang}/{match.group('speaker')}/{match.group('quality')}/{name}"
+    return [f"{_PIPER_HF_DOWNLOAD}/{rel}.onnx", f"{_PIPER_HF_DOWNLOAD}/{rel}.onnx.json"]
+
+
+def list_installed_voices(voices_dir: Path) -> list[str]:
+    try:
+        return sorted(path.name[: -len(".onnx")] for path in voices_dir.glob("*.onnx"))
+    except OSError:
+        return []
+
+
+async def fetch_available_voices(
+    client: httpx.AsyncClient,
+    language: str = "el_GR",
+    *,
+    now: float | None = None,
+) -> list[str]:
+    """List downloadable voices for a language from the piper-voices repo (cached)."""
+    timestamp = time.monotonic() if now is None else now
+    cached = _catalog_cache.get(language)
+    if cached is not None and timestamp - cached[0] < CATALOG_TTL_SECONDS:
+        return list(cached[1])
+    iso = language.split("_")[0]
+
+    async def _subdirs(path: str) -> list[str]:
+        try:
+            resp = await client.get(f"{_PIPER_HF_API}/{path}", timeout=httpx.Timeout(6.0))
+            if resp.status_code != 200:
+                return []
+            entries = resp.json()
+        except (httpx.HTTPError, ValueError):
+            return []
+        if not isinstance(entries, list):
+            return []
+        return [
+            str(entry.get("path"))
+            for entry in entries
+            if isinstance(entry, dict) and entry.get("type") == "directory"
+        ]
+
+    names: list[str] = []
+    try:
+        for speaker_dir in await _subdirs(f"{iso}/{language}"):
+            speaker = speaker_dir.rsplit("/", 1)[-1]
+            for quality_dir in await _subdirs(speaker_dir):
+                quality = quality_dir.rsplit("/", 1)[-1]
+                candidate = f"{language}-{speaker}-{quality}"
+                if _PIPER_VOICE_NAME.fullmatch(candidate):
+                    names.append(candidate)
+    except (httpx.HTTPError, ValueError, TypeError):
+        return []
+    if names:
+        _catalog_cache[language] = (timestamp, list(names))
+    return names
+
+
+async def download_piper_voice(
+    voices_dir: Path,
+    name: str,
+    *,
+    client: httpx.AsyncClient,
+) -> list[str]:
+    """Download the .onnx and .onnx.json for a voice; returns the written file names."""
+    urls = piper_voice_urls(name)
+    voices_dir.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for url in urls:
+        target = voices_dir / url.rsplit("/", 1)[-1]
+        if target.exists():
+            written.append(target.name)
+            continue
+        tmp = target.with_name(target.name + ".part")
+        try:
+            async with client.stream("GET", url, follow_redirects=True) as resp:
+                if resp.status_code != 200:
+                    raise ConfigError(f"Voice download failed with status {resp.status_code}")
+                total = 0
+                with tmp.open("wb") as handle:
+                    async for chunk in resp.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_VOICE_FILE_BYTES:
+                            raise ConfigError("Voice file exceeded maximum allowed size")
+                        handle.write(chunk)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        written.append(target.name)
+    return written
+
+
 def create_app(
     *,
     config_path: str | Path = Path("satellite.toml"),
@@ -229,12 +340,18 @@ def create_app(
     state_provider: Callable[[], SatelliteState] | None = None,
     log_provider: Callable[[int], list[str]] | None = None,
     default_log_lines: int = DEFAULT_LOG_LINES,
+    piper_voices_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create the FastAPI web UI application."""
     config_file = Path(config_path)
     env_file = Path(env_path)
     resolved_log_path = Path(log_path) if log_path is not None else None
     resolved_status_path = Path(status_path) if status_path is not None else None
+    if piper_voices_dir is not None:
+        resolved_voices_dir: Path | None = Path(piper_voices_dir)
+    else:
+        env_voices_dir = os.environ.get("PIPER_VOICES_DIR")
+        resolved_voices_dir = Path(env_voices_dir) if env_voices_dir else None
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     ring_handler = _ensure_ring_handler()
 
@@ -325,6 +442,7 @@ def create_app(
             "hermes": {
                 "base_url": hermes_base_url,
                 "model": hermes_model,
+                "session_id": base_values["hermes"].get("session_id", ""),
             },
             "tts": {
                 "uri": tts_uri,
@@ -361,6 +479,69 @@ def create_app(
             )
 
         return RedirectResponse(url="/?saved=1", status_code=303, headers=_NO_STORE_HEADERS)
+
+    @app.get("/voices", response_class=HTMLResponse)
+    async def voices_page(
+        request: Request,
+        downloaded: str = Query(""),
+        error: str = Query(""),
+    ) -> Response:
+        installed = list_installed_voices(resolved_voices_dir) if resolved_voices_dir else []
+        available: list[str] = []
+        if resolved_voices_dir is not None:
+            try:
+                async with httpx.AsyncClient() as client:
+                    available = [
+                        name
+                        for name in await fetch_available_voices(client)
+                        if name not in installed
+                    ]
+            except httpx.HTTPError:
+                available = []
+        values, _ = _load_values_for_view(config_file)
+        return templates.TemplateResponse(
+            request,
+            "voices.html",
+            {
+                "active_page": "voices",
+                "installed": installed,
+                "available": available,
+                "current_voice": values.get("tts", {}).get("voice", ""),
+                "voices_dir": str(resolved_voices_dir) if resolved_voices_dir else "",
+                "downloaded": downloaded,
+                "error": error,
+            },
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.post("/voices/download")
+    async def voices_download(voice: str = Form("")) -> Response:
+        if resolved_voices_dir is None:
+            return RedirectResponse(
+                url="/voices?error=" + quote("Voices directory is not configured"),
+                status_code=303,
+                headers=_NO_STORE_HEADERS,
+            )
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(600.0)) as client:
+                await download_piper_voice(resolved_voices_dir, voice, client=client)
+        except ConfigError as exc:
+            detail = str(exc)
+        except httpx.HTTPError:
+            detail = "Voice download failed (network error)"
+        except OSError:
+            detail = "Voice download failed (cannot write to voices directory)"
+        else:
+            return RedirectResponse(
+                url="/voices?downloaded=" + quote(voice),
+                status_code=303,
+                headers=_NO_STORE_HEADERS,
+            )
+        return RedirectResponse(
+            url="/voices?error=" + quote(detail),
+            status_code=303,
+            headers=_NO_STORE_HEADERS,
+        )
 
     @app.post("/session/send")
     async def session_send(text: str = Form("")) -> Response:
@@ -493,6 +674,11 @@ def build_parser(environ: Mapping[str, str] | None = None) -> argparse.ArgumentP
         help="Optional path to JSON status file containing service state.",
     )
     parser.add_argument(
+        "--piper-voices-dir",
+        default=env.get("PIPER_VOICES_DIR"),
+        help="Optional directory with Piper voice files (enables the Voices page).",
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"%(prog)s {__version__}",
@@ -519,6 +705,7 @@ def main(
         env_path=args.env_file,
         log_path=args.log_file,
         status_path=args.status_file,
+        piper_voices_dir=args.piper_voices_dir,
     )
     if runner is not None:
         runner(app, args.host, args.port)

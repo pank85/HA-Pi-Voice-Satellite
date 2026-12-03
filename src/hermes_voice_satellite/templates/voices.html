@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Voices - Hermes Voice Satellite{% endblock %}
+{% block content %}
+  {% if downloaded %}
+    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Settings &rarr; TTS voice - no restart needed.</div>
+  {% endif %}
+  {% if error %}
+    <div class="alert alert-err">{{ error }}</div>
+  {% endif %}
+  {% if not voices_dir %}
+    <div class="alert alert-err">Voices directory is not configured (PIPER_VOICES_DIR / --piper-voices-dir).</div>
+  {% endif %}
+
+  <section class="card">
+    <h2>Installed voices</h2>
+    {% if installed %}
+      <div class="state-row">
+        {% for voice in installed %}
+          <span class="badge {% if voice == current_voice %}badge-active{% else %}badge-muted{% endif %}">{{ voice }}</span>
+        {% endfor %}
+      </div>
+      <p class="hint">Active voice (Settings &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
+    {% else %}
+      <p class="hint">No voices found in {{ voices_dir or "the voices directory" }}.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Available to download (el_GR)</h2>
+    {% if available %}
+      <p class="hint">Voices from the rhasspy/piper-voices repository. The medium quality is a good default; the
+        download is a few tens of MB and Piper picks the voice up per request.</p>
+      {% for voice in available %}
+        <form method="post" action="/voices/download" class="actions" style="margin: 0.45rem 0;">
+          <span>{{ voice }}</span>
+          <input type="hidden" name="voice" value="{{ voice }}">
+          <button type="submit">Download</button>
+        </form>
+      {% endfor %}
+    {% else %}
+      <p class="hint">Nothing new to offer (catalog unreachable, or every listed voice is already installed).</p>
+    {% endif %}
+  </section>
+{% endblock %}

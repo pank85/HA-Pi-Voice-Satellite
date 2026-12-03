@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from hermes_voice_satellite.config import load_settings, write_settings_toml
+from hermes_voice_satellite.config import ConfigError, load_settings, write_settings_toml
 from hermes_voice_satellite.satellite import SatelliteState
 from hermes_voice_satellite.ui import (
     DEFAULT_UI_HOST,
@@ -429,3 +429,80 @@ async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monke
         {"role": "user", "text": "γεια σου"},
         {"role": "assistant", "text": "Η απάντηση"},
     ]
+
+
+def test_piper_voice_urls_validate_names() -> None:
+    from hermes_voice_satellite.ui import piper_voice_urls
+
+    assert piper_voice_urls("el_GR-joy-medium") == [
+        "https://huggingface.co/rhasspy/piper-voices/resolve/main/el/el_GR/joy/medium/el_GR-joy-medium.onnx",
+        "https://huggingface.co/rhasspy/piper-voices/resolve/main/el/el_GR/joy/medium/el_GR-joy-medium.onnx.json",
+    ]
+    for bad in ("../../etc/passwd", "el_GR-joy", "el_GR-joy-medium/../x", "", "EL_en-joy-medium", "el_GR-joy-ultra"):
+        with pytest.raises(ConfigError):
+            piper_voice_urls(bad)
+
+
+async def test_voice_download_writes_files_atomically(tmp_path: Path) -> None:
+    from hermes_voice_satellite.ui import download_piper_voice, list_installed_voices
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = b"onnx-bytes" if request.url.path.endswith(".onnx") else b"{}"
+        return httpx.Response(200, content=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        written = await download_piper_voice(tmp_path, "el_GR-joy-medium", client=client)
+        again = await download_piper_voice(tmp_path, "el_GR-joy-medium", client=client)
+
+    assert written == ["el_GR-joy-medium.onnx", "el_GR-joy-medium.onnx.json"]
+    assert again == written
+    assert list_installed_voices(tmp_path) == ["el_GR-joy-medium"]
+    assert (tmp_path / "el_GR-joy-medium.onnx").read_bytes() == b"onnx-bytes"
+    assert not list(tmp_path.glob("*.part"))
+
+
+async def test_voice_download_rejects_bad_name_before_writing(tmp_path: Path) -> None:
+    from hermes_voice_satellite.ui import download_piper_voice
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as client:
+        with pytest.raises(ConfigError):
+            await download_piper_voice(tmp_path, "../../evil", client=client)
+    assert list(tmp_path.iterdir()) == []
+
+
+async def test_voices_page_lists_and_download_route(tmp_path: Path, monkeypatch) -> None:
+    from hermes_voice_satellite import ui as ui_module
+
+    (tmp_path / "el_GR-joy-medium.onnx").write_bytes(b"x")
+    calls: list[str] = []
+
+    async def fake_download(voices_dir, name, *, client):
+        calls.append(name)
+        return [f"{name}.onnx"]
+
+    async def fake_catalog(client, language="el_GR", *, now=None):
+        return ["el_GR-joy-medium", "el_GR-nova-high"]
+
+    monkeypatch.setattr(ui_module, "download_piper_voice", fake_download)
+    monkeypatch.setattr(ui_module, "fetch_available_voices", fake_catalog)
+
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    env.write_text("API_SERVER_KEY=test-key\n", encoding="utf-8")
+
+    app = create_app(config_path=cfg, env_path=env, piper_voices_dir=tmp_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        follow_redirects=False,
+    ) as client:
+        page = await client.get("/voices")
+        resp = await client.post("/voices/download", data={"voice": "el_GR-nova-high"})
+
+    assert page.status_code == 200
+    assert "el_GR-joy-medium" in page.text
+    assert "el_GR-nova-high" in page.text
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/voices?downloaded=el_GR-nova-high"
+    assert calls == ["el_GR-nova-high"]
