@@ -119,10 +119,12 @@ class ConversationPipeline:
         tts: TTSAdapter,
         *,
         language: str = "el",
+        fastpath: object | None = None,
     ) -> None:
         self._stt = stt
         self._chat = chat
         self._tts = tts
+        self._fastpath = fastpath
         self._ack_text = build_ack_text(language)
         self._voice_prompt = build_voice_style_prompt(language)
 
@@ -156,28 +158,36 @@ class ConversationPipeline:
 
         if on_stage is not None:
             on_stage("intent_start", None)
-        chat_task = asyncio.create_task(
-            self._chat.complete(transcript, system=self._voice_prompt)
-        )
-        if on_audio is not None:
-            # Speak a short acknowledgement while Hermes works; never fail the
-            # turn because the ack itself could not be spoken.
+        fast_reply: str | None = None
+        if self._fastpath is not None:
+            fast_reply = await self._fastpath.handle(transcript)
+        if fast_reply is not None:
+            reply = fast_reply.strip()
+            if on_stage is not None:
+                on_stage("intent_end", reply)
+        else:
+            chat_task = asyncio.create_task(
+                self._chat.complete(transcript, system=self._voice_prompt)
+            )
+            if on_audio is not None:
+                # Speak a short acknowledgement while Hermes works; never fail the
+                # turn because the ack itself could not be spoken.
+                try:
+                    ack_pcm = await self._tts.synthesize(self._ack_text)
+                    if isinstance(ack_pcm, PCM) and ack_pcm.audio:
+                        await on_audio(ack_pcm)
+                except (ServiceError, OSError, ValueError):
+                    pass
             try:
-                ack_pcm = await self._tts.synthesize(self._ack_text)
-                if isinstance(ack_pcm, PCM) and ack_pcm.audio:
-                    await on_audio(ack_pcm)
-            except (ServiceError, OSError, ValueError):
-                pass
-        try:
-            raw_reply = await chat_task
-        except BaseException:
-            chat_task.cancel()
-            raise
-        if not isinstance(raw_reply, str):
-            raise ServiceError("Chat adapter returned non-text reply", stage="hermes")
-        reply = raw_reply.strip()
-        if on_stage is not None:
-            on_stage("intent_end", reply)
+                raw_reply = await chat_task
+            except BaseException:
+                chat_task.cancel()
+                raise
+            if not isinstance(raw_reply, str):
+                raise ServiceError("Chat adapter returned non-text reply", stage="hermes")
+            reply = raw_reply.strip()
+            if on_stage is not None:
+                on_stage("intent_end", reply)
         if not reply:
             return None
 

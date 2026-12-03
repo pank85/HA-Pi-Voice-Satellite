@@ -15,6 +15,7 @@ import httpx
 
 from . import __version__
 from .config import ConfigError, Settings, load_settings
+from .ha_fastpath import HAFastPath
 from .pipeline import ConversationPipeline
 from .satellite import (
     LOGGER_NAME,
@@ -117,7 +118,14 @@ async def run_service(
         stt = _make_stt(settings)
         chat = HermesChat(settings, http_client=http_client)
         tts = _make_tts(settings)
-        pipeline = ConversationPipeline(stt, chat, tts, language=settings.stt_language)
+        fastpath = (
+            HAFastPath(settings.ha_url, settings.ha_token, http_client=http_client)
+            if settings.ha_url and settings.ha_token
+            else None
+        )
+        pipeline = ConversationPipeline(
+            stt, chat, tts, language=settings.reply_language, fastpath=fastpath
+        )
         service = (
             service_factory(settings, pipeline)
             if service_factory is not None

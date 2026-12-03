@@ -17,15 +17,16 @@ from urllib.parse import urlparse
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "LITELLM_API_KEY")
-_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY"})
+_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY", "HASS_TOKEN"})
 _PLAIN_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:+=-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
 _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
     "stt": frozenset({"uri", "model", "language"}),
-    "hermes": frozenset({"base_url", "model", "session_id"}),
+    "hermes": frozenset({"base_url", "model", "session_id", "reply_language"}),
     "tts": frozenset({"uri", "voice", "model", "length_scale"}),
+    "homeassistant": frozenset({"url"}),
     "service": frozenset(
         {
             "request_timeout",
@@ -66,6 +67,9 @@ class Settings:
     hermes_base_url: str = "http://127.0.0.1:8642/v1"
     hermes_model: str = "hermes-agent"
     hermes_session_id: str | None = None
+    reply_language: str = "el"
+    ha_url: str | None = None
+    ha_token: str | None = field(default=None, repr=False)
     tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
     tts_model: str = "tts-1"
@@ -265,11 +269,22 @@ def _build_settings(
         _pick("stt", "language", "STT_LANGUAGE", "el"),
         "stt_language",
     )
+    ha_url = _validate_uri(
+        _pick("homeassistant", "url", "HASS_URL", "http://127.0.0.1:8123"),
+        "ha_url",
+        allowed_schemes=frozenset({"http", "https"}),
+        require_port=False,
+    )
+    ha_token = _pick("homeassistant", "token", "HASS_TOKEN", "") or None
     hermes_base_url = _validate_uri(
         _pick("hermes", "base_url", "HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
         "hermes_base_url",
         allowed_schemes=frozenset({"http", "https"}),
         require_port=False,
+    )
+    reply_language = _parse_non_empty_str(
+        _pick("hermes", "reply_language", "HERMES_REPLY_LANGUAGE", "el"),
+        "reply_language",
     )
     hermes_model = _parse_non_empty_str(
         _pick("hermes", "model", "HERMES_MODEL", "hermes-agent"),
@@ -359,6 +374,9 @@ def _build_settings(
         hermes_base_url=hermes_base_url,
         hermes_model=hermes_model,
         hermes_session_id=hermes_session_id,
+        reply_language=reply_language,
+        ha_url=ha_url,
+        ha_token=ha_token,
         hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
@@ -403,6 +421,10 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
             "base_url": defaults.hermes_base_url,
             "model": defaults.hermes_model,
             "session_id": defaults.hermes_session_id or "",
+            "reply_language": defaults.reply_language,
+        },
+        "homeassistant": {
+            "url": defaults.ha_url or "",
         },
         "tts": {
             "uri": defaults.tts_uri,
@@ -456,6 +478,10 @@ def serialize_settings_toml(settings: Settings) -> str:
         f"base_url = {json.dumps(settings.hermes_base_url, ensure_ascii=False)}",
         f"model = {json.dumps(settings.hermes_model, ensure_ascii=False)}",
         f"session_id = {json.dumps(settings.hermes_session_id or '', ensure_ascii=False)}",
+        f"reply_language = {json.dumps(settings.reply_language, ensure_ascii=False)}",
+        "",
+        "[homeassistant]",
+        f"url = {json.dumps(settings.ha_url or '', ensure_ascii=False)}",
         "",
         "[tts]",
         f"uri = {json.dumps(settings.tts_uri, ensure_ascii=False)}",

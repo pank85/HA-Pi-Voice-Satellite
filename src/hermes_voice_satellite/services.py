@@ -570,9 +570,10 @@ class LiteLLMSTT:
             headers["Authorization"] = f"Bearer {self._settings.litellm_api_key}"
         data = {
             "model": self._settings.stt_model,
-            "language": self._settings.stt_language,
             "response_format": "json",
         }
+        if self._settings.stt_language not in ("", "auto"):
+            data["language"] = self._settings.stt_language
         files = {"file": ("audio.wav", _encode_wav(pcm), "audio/wav")}
 
         try:

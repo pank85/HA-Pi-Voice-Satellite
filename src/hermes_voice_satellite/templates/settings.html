@@ -57,7 +57,7 @@
           <label for="stt_language">Whisper language</label>
           <input id="stt_language" name="stt_language" type="text" required
                  placeholder="el" value="{{ values.stt.language }}">
-          <p class="hint">ISO code of the spoken language (<code>el</code>, <code>en</code>). Pinning it improves accuracy.</p>
+          <p class="hint">ISO code of the spoken language (<code>el</code>, <code>en</code>) or <code>auto</code> to let Whisper detect it. Pinning it improves accuracy.</p>
         </div>
       </div>
     </section>
@@ -106,6 +106,12 @@
           <input id="hermes_model" name="hermes_model" type="text" required
                  value="{{ values.hermes.model }}">
           <p class="hint">Model name sent to that endpoint on every chat request.</p>
+        </div>
+        <div class="field">
+          <label for="reply_language">Reply language</label>
+          <input id="reply_language" name="reply_language" type="text" required
+                 placeholder="el" value="{{ values.hermes.reply_language }}">
+          <p class="hint">ISO code of the language Hermes answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
         </div>
       </div>
     </section>

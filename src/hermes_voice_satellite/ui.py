@@ -420,6 +420,7 @@ def create_app(
         tts_length_scale: str = Form(""),
         hermes_base_url: str = Form(""),
         hermes_model: str = Form(""),
+        reply_language: str = Form(""),
         output_sample_rate: str = Form(""),
         silence_seconds: str = Form(""),
         speech_threshold: str = Form(""),
@@ -444,6 +445,7 @@ def create_app(
                 "base_url": hermes_base_url,
                 "model": hermes_model,
                 "session_id": base_values["hermes"].get("session_id", ""),
+                "reply_language": reply_language or base_values["hermes"].get("reply_language", "el"),
             },
             "tts": {
                 "uri": tts_uri,
