@@ -1513,7 +1513,6 @@ script:
     then:
       # Note probability cutoffs are set as a quantized uint8 value, each comment has the corresponding floating point cutoff
       # False Accepts per Hour values are tested against all units and channels from the Dinner Party Corpus.
-      # These cutoffs apply only to the specific models included in the firmware: okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2
       - lambda: |-
           const StringRef sensitivity = id(wake_word_sensitivity).current_option();
           if (id(va).is_wake_word_audio_active() && !id(timer_ringing).state) {
@@ -1524,20 +1523,12 @@ script:
               cutoff = 77;                                // 0.30
             }
             id(okay_nabu).set_probability_cutoff(cutoff);
-            id(hey_jarvis).set_probability_cutoff(cutoff);
-            id(hey_mycroft).set_probability_cutoff(cutoff);
           } else if (sensitivity == "Slightly sensitive") {
             id(okay_nabu).set_probability_cutoff(217);    // 0.85 -> 0.000 FAPH on DipCo (Manifest's default)
-            id(hey_jarvis).set_probability_cutoff(247);   // 0.97 -> 0.563 FAPH on DipCo (Manifest's default)
-            id(hey_mycroft).set_probability_cutoff(253);  // 0.99 -> 0.567 FAPH on DipCo
           } else if (sensitivity == "Moderately sensitive") {
             id(okay_nabu).set_probability_cutoff(176);    // 0.69 -> 0.376 FAPH on DipCo
-            id(hey_jarvis).set_probability_cutoff(235);   // 0.92 -> 0.939 FAPH on DipCo
-            id(hey_mycroft).set_probability_cutoff(242);  // 0.95 -> 1.502 FAPH on DipCo (Manifest's default)
           } else if (sensitivity == "Very sensitive") {
             id(okay_nabu).set_probability_cutoff(143);    // 0.56 -> 0.751 FAPH on DipCo
-            id(hey_jarvis).set_probability_cutoff(212);   // 0.83 -> 1.502 FAPH on DipCo
-            id(hey_mycroft).set_probability_cutoff(237);  // 0.93 -> 1.878 FAPH on DipCo
           }
 
   # Script used activate the stop word if the TTS step is long.
@@ -1780,10 +1771,6 @@ micro_wake_word:
   models:
     - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
       id: okay_nabu
-    - model: hey_jarvis
-      id: hey_jarvis
-    - model: hey_mycroft
-      id: hey_mycroft
     - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
       id: stop
       internal: true
