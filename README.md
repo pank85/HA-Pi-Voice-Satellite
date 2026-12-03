@@ -59,7 +59,7 @@ You need Docker Compose and an ESPHome voice satellite with compatible firmware
 repository root:
 
 ```bash
-git clone https://github.com/pank85/hermes-voice-satellite
+git clone https://github.com/pank85/ha-satellite-overload
 cd hermes-voice-satellite
 docker compose -f deploy/docker-compose.yml up -d --build
 docker compose -f deploy/docker-compose.yml ps
@@ -125,7 +125,7 @@ Prerequisites:
   `VOICE_ASSISTANT | API_AUDIO | SPEAKER` (the `speaker:` component matters, see below)
 
 ```bash
-git clone https://github.com/pank85/hermes-voice-satellite
+git clone https://github.com/pank85/ha-satellite-overload
 cd hermes-voice-satellite
 
 python3 -m venv .venv
@@ -390,8 +390,8 @@ The whisper model loads once at container start and stays in RAM. On a
 2. `publish` (runs on push to `master` only, after `test` succeeds): verifies
    that repository secrets `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` are set
    (failing loudly if either is missing), logs in to Docker Hub, builds the
-   `linux/amd64` image, and pushes `pank85/hermes-voice-satellite:<short-sha>`
-   and `pank85/hermes-voice-satellite:latest`.
+   `linux/amd64` image, and pushes `pank85/ha-satellite-overload:<short-sha>`
+   and `pank85/ha-satellite-overload:latest`.
 
 To enable publishing on a fork or repository, add `DOCKERHUB_USER` and
 `DOCKERHUB_TOKEN` under GitHub repository **Settings -> Secrets and variables
