@@ -70,6 +70,8 @@ services:
   piper-http:
     image: pank85/ha-satellite-overload:${HVS_TAG:-latest}
     entrypoint: ["piper-http"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       PIPER_URI: tcp://host.docker.internal:10200
     restart: unless-stopped
