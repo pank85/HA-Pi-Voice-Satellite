@@ -210,3 +210,54 @@ async def test_pipeline_rejects_non_pcm_input() -> None:
     pipeline = ConversationPipeline(FakeSTT(), FakeChat(), FakeTTS())
     with pytest.raises(TypeError):
         await pipeline.respond(b"\x00\x00")  # type: ignore[arg-type]
+
+
+def test_split_for_speech_keeps_sentences_and_respects_limit() -> None:
+    from hermes_voice_satellite.pipeline import split_for_speech
+
+    text = "Πρώτη πρόταση. Δεύτερη πρόταση;\n\nΤρίτη πρόταση!"
+    # Short sentences are merged into one natural chunk under the limit.
+    assert split_for_speech(text) == ["Πρώτη πρόταση. Δεύτερη πρόταση; Τρίτη πρόταση!"]
+    assert split_for_speech(text, max_chars=16) == ["Πρώτη πρόταση.", "Δεύτερη πρόταση;", "Τρίτη πρόταση!"]
+    assert split_for_speech("   ") == []
+    long_sentence = "λέξη " * 40
+    for chunk in split_for_speech(long_sentence, max_chars=50):
+        assert 0 < len(chunk) <= 50
+    with pytest.raises(TypeError):
+        split_for_speech(None)  # type: ignore[arg-type]
+
+
+async def test_pipeline_streams_speech_chunks_to_on_audio() -> None:
+    from hermes_voice_satellite.pipeline import split_for_speech
+
+    sentence = "Αυτή είναι μια αρκετά μεγάλη πρόταση για να γεμίσει το όριο του κομματιού. "
+    reply = sentence * 6
+    expected = split_for_speech(reply)
+    assert len(expected) > 1
+    stt = FakeSTT("ερώτηση")
+    chat = FakeChat(reply.strip())
+    tts = FakeTTS()
+    pipeline = ConversationPipeline(stt, chat, tts)
+    played: list[PCM] = []
+
+    async def on_audio(chunk: PCM) -> None:
+        played.append(chunk)
+
+    result = await pipeline.respond(_sample_pcm(), on_audio=on_audio)
+
+    assert result is None
+    assert tts.calls == expected
+    assert played == [tts.result] * len(expected)
+
+
+async def test_pipeline_chunked_mode_propagates_tts_error() -> None:
+    tts = FakeTTS(error=ServiceError("boom", stage="tts"))
+    pipeline = ConversationPipeline(FakeSTT("q"), FakeChat("Μία. Δύο."), tts)
+    played: list[PCM] = []
+
+    async def on_audio(chunk: PCM) -> None:
+        played.append(chunk)
+
+    with pytest.raises(ServiceError):
+        await pipeline.respond(_sample_pcm(), on_audio=on_audio)
+    assert played == []

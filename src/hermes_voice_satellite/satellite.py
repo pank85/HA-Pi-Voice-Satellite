@@ -36,7 +36,7 @@ from .audio import (
     validate_pcm_duration,
 )
 from .config import Settings
-from .pipeline import StageCallback
+from .pipeline import AudioCallback, StageCallback
 from .services import ServiceError
 
 LOGGER_NAME = "hermes_voice_satellite"
@@ -147,18 +147,22 @@ def _has_wav_header(data: bytes | bytearray) -> bool:
     return len(data) >= 12 and bytes(data[:4]) == b"RIFF" and bytes(data[8:12]) == b"WAVE"
 
 
-def _supports_stage_callback(pipeline: Any) -> bool:
+def _supports_callback(pipeline: Any, name: str) -> bool:
     try:
         sig = inspect.signature(pipeline.respond)
     except (AttributeError, TypeError, ValueError):
         return False
-    param = sig.parameters.get("on_stage")
+    param = sig.parameters.get(name)
     if param is not None and param.kind in (
         inspect.Parameter.POSITIONAL_OR_KEYWORD,
         inspect.Parameter.KEYWORD_ONLY,
     ):
         return True
     return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _supports_stage_callback(pipeline: Any) -> bool:
+    return _supports_callback(pipeline, "on_stage")
 
 
 async def _cancel_and_await_tasks(*tasks: asyncio.Task[Any] | None) -> None:
@@ -1060,18 +1064,44 @@ class SatelliteService:
                     None,
                 )
 
+        played_audio = False
+        stream_started = False
+
+        async def _on_audio(chunk: PCM) -> None:
+            nonlocal played_audio, stream_started
+            if not self._is_active_turn(gen, turn_id):
+                raise asyncio.CancelledError
+            if not stream_started:
+                if not self._send_event(
+                    gen,
+                    turn_id,
+                    VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START,
+                    None,
+                ):
+                    raise asyncio.CancelledError
+                stream_started = True
+            if await self._play_audio(gen, turn_id, chunk):
+                played_audio = True
+
         try:
-            response_pcm = await self._invoke_pipeline(pcm, _on_stage)
+            response_pcm = await self._invoke_pipeline(pcm, _on_stage, _on_audio)
             if not self._is_active_turn(gen, turn_id):
                 return
 
             if response_pcm is None or not response_pcm.audio:
-                if not stage_events_sent:
+                if not stage_events_sent and not played_audio:
                     self._send_event(
                         gen,
                         turn_id,
                         VoiceAssistantEventType.VOICE_ASSISTANT_STT_END,
                         {"text": ""},
+                    )
+                if played_audio:
+                    self._send_event(
+                        gen,
+                        turn_id,
+                        VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_END,
+                        None,
                     )
                 self._send_event(
                     gen,
@@ -1178,12 +1208,17 @@ class SatelliteService:
         self,
         pcm: PCM,
         on_stage: StageCallback,
+        on_audio: AudioCallback | None = None,
     ) -> PCM | None:
         if _supports_stage_callback(self._pipeline):
-            return await self._pipeline.respond(pcm, on_stage=on_stage)  # type: ignore[call-arg]
+            kwargs: dict[str, Any] = {"on_stage": on_stage}
+            if on_audio is not None and _supports_callback(self._pipeline, "on_audio"):
+                kwargs["on_audio"] = on_audio
+            return await self._pipeline.respond(pcm, **kwargs)
         return await self._pipeline.respond(pcm)
 
-    async def _play_response(self, gen: int, turn_id: int, response_pcm: PCM) -> None:
+    async def _play_audio(self, gen: int, turn_id: int, response_pcm: PCM) -> int:
+        """Play one PCM buffer on the device; returns the number of chunks sent."""
         if not isinstance(response_pcm, PCM):
             raise ServiceError("Playback audio must be a PCM instance", stage="tts")
         if response_pcm.rate != self._settings.output_sample_rate:
@@ -1197,17 +1232,9 @@ class SatelliteService:
             raise ServiceError("Playback audio exceeded maximum duration", stage="tts") from None
 
         if not self._is_active_turn(gen, turn_id):
-            return
+            return 0
 
         self._state = SatelliteState.PLAYING
-        if not self._send_event(
-            gen,
-            turn_id,
-            VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START,
-            None,
-        ):
-            return
-
         audio = response_pcm.audio
         bytes_per_second = response_pcm.rate * response_pcm.frame_size
         chunk_count = 0
@@ -1215,10 +1242,10 @@ class SatelliteService:
 
         for offset in range(0, len(audio), PLAYBACK_CHUNK_BYTES):
             if not self._is_active_turn(gen, turn_id):
-                return
+                return chunk_count
             chunk = audio[offset : offset + PLAYBACK_CHUNK_BYTES]
             if not self._send_audio_chunk(gen, turn_id, chunk):
-                return
+                return chunk_count
             chunk_count += 1
 
             # Absolute schedule: each chunk is due at its own playback time.
@@ -1229,7 +1256,20 @@ class SatelliteService:
             remaining = deadline - self._monotonic()
             if remaining > 0.0:
                 await self._sleep(remaining)
+        return chunk_count
 
+    async def _play_response(self, gen: int, turn_id: int, response_pcm: PCM) -> None:
+        if not self._is_active_turn(gen, turn_id):
+            return
+        if not self._send_event(
+            gen,
+            turn_id,
+            VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START,
+            None,
+        ):
+            return
+
+        chunk_count = await self._play_audio(gen, turn_id, response_pcm)
         if not self._is_active_turn(gen, turn_id):
             return
 
@@ -1251,7 +1291,7 @@ class SatelliteService:
             "playback_completed",
             stage="playback",
             generation=gen,
-            sample_rate=response_pcm.rate,
+            sample_rate=self._settings.output_sample_rate,
             chunk_count=chunk_count,
         )
 

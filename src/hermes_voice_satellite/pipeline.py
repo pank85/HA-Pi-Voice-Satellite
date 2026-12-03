@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from .audio import PCM
@@ -28,6 +30,41 @@ class TTSAdapter(Protocol):
 
 
 StageCallback = Callable[[str, str | None], None]
+AudioCallback = Callable[[PCM], Awaitable[None]]
+
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?;·…])\s+|\n+")
+DEFAULT_SPEECH_CHUNK_CHARS = 400
+
+
+def split_for_speech(text: str, max_chars: int = DEFAULT_SPEECH_CHUNK_CHARS) -> list[str]:
+    """Split a reply into sentence-sized TTS chunks that still read naturally."""
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if max_chars < 1:
+        raise ValueError("max_chars must be positive")
+    parts = [part.strip() for part in _SENTENCE_BOUNDARY.split(text) if part.strip()]
+    chunks: list[str] = []
+    current = ""
+    for part in parts:
+        while len(part) > max_chars:
+            cut = part.rfind(" ", 0, max_chars)
+            cut = cut if cut > 0 else max_chars
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(part[:cut].strip())
+            part = part[cut:].strip()
+        if not part:
+            continue
+        candidate = f"{current} {part}".strip()
+        if current and len(candidate) > max_chars:
+            chunks.append(current)
+            current = part
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 class ConversationPipeline:
@@ -48,8 +85,15 @@ class ConversationPipeline:
         pcm: PCM,
         *,
         on_stage: StageCallback | None = None,
+        on_audio: AudioCallback | None = None,
     ) -> PCM | None:
-        """Run STT -> chat -> TTS for one utterance; return None if transcript or reply is empty."""
+        """Run STT -> chat -> TTS for one utterance; return None if transcript or reply is empty.
+
+        With ``on_audio`` the reply is spoken sentence by sentence: each chunk is
+        synthesized (with the next one prefetched during playback) and handed to
+        the callback as soon as it is ready, so playback starts before the whole
+        answer is synthesized. The return value is then always None.
+        """
         if not isinstance(pcm, PCM):
             raise TypeError("pcm must be a PCM instance")
         if not pcm.audio:
@@ -77,14 +121,44 @@ class ConversationPipeline:
 
         if on_stage is not None:
             on_stage("tts_start", reply)
-        response_pcm = await self._tts.synthesize(reply)
-        if not isinstance(response_pcm, PCM):
-            raise ServiceError("TTS adapter returned invalid audio object", stage="tts")
+        if on_audio is None:
+            response_pcm = await self._tts.synthesize(reply)
+            if not isinstance(response_pcm, PCM):
+                raise ServiceError("TTS adapter returned invalid audio object", stage="tts")
+            if on_stage is not None:
+                on_stage("tts_end", None)
+            if not response_pcm.audio:
+                return None
+            return response_pcm
+
+        chunks = split_for_speech(reply)
+        pending: asyncio.Task[PCM] | None = None
+        try:
+            pending = asyncio.create_task(self._tts.synthesize(chunks[0]))
+            for index in range(len(chunks)):
+                current = pending
+                if current is None:
+                    break
+                pending = None
+                chunk_pcm = await current
+                if index + 1 < len(chunks):
+                    pending = asyncio.create_task(self._tts.synthesize(chunks[index + 1]))
+                if not isinstance(chunk_pcm, PCM):
+                    raise ServiceError("TTS adapter returned invalid audio object", stage="tts")
+                if chunk_pcm.audio:
+                    await on_audio(chunk_pcm)
+        finally:
+            if pending is not None:
+                pending.cancel()
+                try:
+                    await pending
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
         if on_stage is not None:
             on_stage("tts_end", None)
-        if not response_pcm.audio:
-            return None
-        return response_pcm
+        return None
 
 
 __all__ = [

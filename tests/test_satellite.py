@@ -241,8 +241,8 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
         VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START,
         VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START,
-        VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START,
+        VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END,
     ]
@@ -1204,3 +1204,54 @@ async def test_empty_transcript_and_empty_reply_end_run_without_playback() -> No
     stop_event.set()
     await run_task
 
+
+
+async def test_long_reply_is_spoken_in_chunks_progressively() -> None:
+    settings = _make_settings(silence_seconds=0.1, max_capture_seconds=2.0)
+    clock = FakeClock()
+    harness = _build_autospec_client()
+
+    sentence = "Αυτή είναι μια πρόταση αρκετά μεγάλη ώστε να γεμίσει το όριο. "
+    reply = (sentence * 10).strip()
+    synthesized: list[str] = []
+
+    class FakeSTT:
+        async def transcribe(self, pcm: PCM) -> str:
+            return "ερώτηση"
+
+    class FakeChat:
+        async def complete(self, text: str) -> str:
+            return reply
+
+    class FakeTTS:
+        async def synthesize(self, text: str) -> PCM:
+            synthesized.append(text)
+            return PCM(audio=_pcm_bytes(400, 0.05, rate=16000), rate=16000)
+
+    pipeline = ConversationPipeline(FakeSTT(), FakeChat(), FakeTTS())
+    service = SatelliteService(
+        settings,
+        pipeline,
+        client_factory=lambda _s: harness.client,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    stop_event = asyncio.Event()
+    run_task = asyncio.create_task(service.run(stop_event))
+    await harness.subscribed.wait()
+
+    await harness.handle_start("conv-long", 0, VoiceAssistantAudioSettings(), None)
+    await harness.handle_audio(_pcm_bytes(4000, 0.06), b"")
+    await harness.handle_stop(False)
+    await _wait_until_idle(service)
+
+    assert len(synthesized) > 1
+    # Every chunk is played, in order, and the stream is framed once.
+    assert sum(map(len, harness.audio_chunks)) == len(synthesized) * 1600
+    event_types = [e for e, _ in harness.events]
+    assert event_types.count(VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START) == 1
+    assert event_types.count(VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_END) == 1
+    assert event_types.count(VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END) == 1
+
+    stop_event.set()
+    await run_task
