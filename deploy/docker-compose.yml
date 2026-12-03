@@ -1,9 +1,9 @@
-# Run from the repository root: docker compose -f deploy/docker-compose.yml up -d --build
+# Run from the repository root: docker compose -f deploy/docker-compose.yml up -d
+# Uses the CI-built image pank85/hermes-voice-satellite (pin with HVS_TAG=<sha>).
+# For local development builds add a docker-compose.override.yml with `build: {context: ..}`.
 services:
   init:
-    build:
-      context: ..
-    image: hermes-voice-satellite:local
+    image: pank85/hermes-voice-satellite:${HVS_TAG:-latest}
     user: "0:0"
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -41,11 +41,9 @@ services:
       start_period: 120s
 
   whisper:
-    build:
-      context: ./faster-whisper
-    image: hermes-wyoming-whisper:local
+    image: rhasspy/wyoming-whisper:latest
     restart: unless-stopped
-    command: ["--uri", "tcp://0.0.0.0:10300", "--data-dir", "/data", "--download-dir", "/data", "--model", "small", "--language", "el", "--compute-type", "int8", "--stt-library", "faster-whisper"]
+    command: ["--uri", "tcp://0.0.0.0:10300", "--data-dir", "/data", "--download-dir", "/data", "--model", "small", "--language", "el"]
     ports:
       - "127.0.0.1:${WHISPER_PORT:-10300}:10300"
     volumes:
@@ -58,9 +56,7 @@ services:
       start_period: 120s
 
   ui:
-    image: hermes-voice-satellite:local
-    build:
-      context: ..
+    image: pank85/hermes-voice-satellite:${HVS_TAG:-latest}
     depends_on:
       init:
         condition: service_completed_successfully
@@ -84,9 +80,7 @@ services:
       start_period: 15s
 
   satellite:
-    image: hermes-voice-satellite:local
-    build:
-      context: ..
+    image: pank85/hermes-voice-satellite:${HVS_TAG:-latest}
     depends_on:
       init:
         condition: service_completed_successfully
@@ -105,9 +99,7 @@ services:
       start_period: 15s
 
   piper-http:
-    image: hermes-voice-satellite:local
-    build:
-      context: ..
+    image: pank85/hermes-voice-satellite:${HVS_TAG:-latest}
     entrypoint: ["piper-http"]
     environment:
       PIPER_URI: tcp://piper:10200
