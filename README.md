@@ -50,7 +50,50 @@ Assistant dependency.
 | `INSTALL.md` | step-by-step setup written for a Hermes agent to execute |
 | `scripts/check_satellite.py` | preflight check of the satellite's capabilities |
 
-## Quick start
+## Install
+
+### Docker (recommended)
+
+You need: a Home Assistant Voice PE (or compatible ESPHome satellite) with this
+repo's firmware, Docker, and reachable whisper (STT) and piper (TTS) servers.
+
+```bash
+git clone https://github.com/pank85/hermes-voice-satellite
+cd hermes-voice-satellite
+
+# 1. Configure
+cp .env.example .env                    # device address, keys, STT/TTS hosts
+cp satellite.example.toml satellite.toml # Hermes URL, voice, language
+
+# 2. Build
+docker build -t hermes-voice-satellite .
+
+# 3. Run the voice service and the web UI
+docker run -d --name hvs --network host --env-file .env \
+  -v "$PWD/satellite.toml:/config/satellite.toml" \
+  hermes-voice-satellite --config /config/satellite.toml
+
+docker run -d --name hvs-ui --network host --env-file .env \
+  -v "$PWD/satellite.toml:/config/satellite.toml" \
+  --entrypoint hermes-voice-satellite-ui hermes-voice-satellite
+```
+
+Open http://localhost:8080 to change settings, download voices, and control the
+device (wake sensitivity, LED, mute) without touching Home Assistant.
+
+Then say the wake word, speak, and pause - the reply plays on the device.
+
+### Home Assistant fast path
+
+Set the HA URL and a long-lived token (`HASS_URL` / `HASS_TOKEN` in `.env`, or
+`[homeassistant] url` / `token` in `satellite.toml`). Simple commands like
+"turn on the Buddha light" are then executed directly against HA, without an LLM.
+
+To run the container as **HA-only**, set `HASS_ONLY=true` (or `only = true` under
+`[homeassistant]`): every request goes through the fast path and nothing ever
+reaches an LLM - unmatched commands just answer "didn't understand".
+
+## Quick start (from source, for development)
 
 Prerequisites:
 
