@@ -28,6 +28,10 @@ _OFF_WORDS = ("κλείσε", "κλεισε", "σβήσε", "σβησε", "turn 
 _COVER_OPEN_WORDS = ("ανέβασε", "ανεβασε", "open the cover", "open cover")
 _COVER_CLOSE_WORDS = ("κατέβασε", "κατεβασε", "close the cover", "close cover")
 _PERCENT_MARKERS = ("τοις εκατό", "τοις εκατο", "%", "percent")
+# Generic device words: dropped when matching so "το φως βούδα" finds "Σποτ Βούδας".
+_GENERIC_WORDS = frozenset(
+    {"φως", "φωτα", "light", "lights", "lamp", "λαμπα", "λαμπακι", "switch", "πριζα", "διακοπτης", "ρολο", "ρολα", "τεντα", "cover", "shutter"}
+)
 
 
 def _normalize(value: str) -> str:
@@ -127,13 +131,16 @@ def resolve_entity(
         candidates = [e for e in entities if e.domain in wanted_domains]
         return candidates[0] if len(candidates) == 1 else None
     target = _normalize(command.target)
+    meaningful = " ".join(w for w in target.split() if w not in _GENERIC_WORDS).strip()
+    probes = [t for t in (target, meaningful) if t]
     scored: list[tuple[float, HAEntity]] = []
     for entity in entities:
         if entity.domain not in wanted_domains:
             continue
         names = {_normalize(entity.friendly_name), _normalize(entity.entity_id.split(".", 1)[1].replace("_", " "))}
         score = max(
-            1.0 if target in name else difflib.SequenceMatcher(None, target, name).ratio()
+            1.0 if probe in name else difflib.SequenceMatcher(None, probe, name).ratio()
+            for probe in probes
             for name in names
         )
         scored.append((score, entity))
