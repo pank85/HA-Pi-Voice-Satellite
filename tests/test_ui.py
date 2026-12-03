@@ -81,7 +81,7 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
         'name="tts_api_key"',
     ):
         assert field_name in html
-    assert "restart" not in html.lower()
+    assert "restart" not in html.lower()  # Guidance appears after saving, not as a button.
 
 
 async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> None:
@@ -173,6 +173,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
             "SATELLITE_NOISE_PSK": True,
             "STT_API_KEY": False,
         "TTS_API_KEY": False,
+            "HASS_TOKEN": False,
         }
 
         # Saving again with empty secret inputs must preserve existing secrets.
@@ -621,6 +622,65 @@ def test_compose_provisions_shared_piper_volume_for_ui() -> None:
         pytest.skip("Docker Compose plugin is not installed")
     result = subprocess.run(["docker", "compose", "-f", str(compose), "config", "--format", "json"], capture_output=True, text=True, check=True)
     services = json.loads(result.stdout)["services"]
-    assert services["piper-volume-init"]["user"] == "0:0"
-    assert services["ui"]["depends_on"]["piper-volume-init"]["condition"] == "service_completed_successfully"
+    assert services["init"]["user"] == "0:0"
+    assert services["ui"]["depends_on"]["init"]["condition"] == "service_completed_successfully"
+    init_volumes = {v["source"] for v in services["init"]["volumes"]}
+    piper_volumes = {v["source"] for v in services["piper"]["volumes"]}
+    ui_volumes = {v["source"] for v in services["ui"]["volumes"]}
+    assert init_volumes & piper_volumes & ui_volumes
     assert services["ui"]["environment"]["PIPER_PREVIEW_URI"] == "tcp://piper:10200"
+
+
+async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings", data=_valid_form(ha_url="http://ha.example:8123", ha_only="true", ha_token="secret-ha-token", hermes_session_id="living-room"))
+        assert response.status_code == 303
+        page = await client.get("/")
+        assert 'name="ha_url"' in page.text
+        assert 'name="ha_only"' in page.text
+        assert 'name="ha_token"' in page.text
+        assert 'name="hermes_session_id"' in page.text
+        assert "secret-ha-token" not in page.text
+        assert "living-room" in page.text
+    assert "secret-ha-token" not in cfg.read_text()
+    assert "HASS_TOKEN=secret-ha-token" in env.read_text()
+    settings = load_settings(str(cfg), environ={"HASS_TOKEN": "secret-ha-token"})
+    assert settings.ha_only is True
+    assert settings.ha_url == "http://ha.example:8123"
+    assert settings.hermes_session_id == "living-room"
+
+
+async def test_speech_presets_do_not_replace_container_endpoints_with_localhost(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        html = (await client.get("/")).text
+    assert 'const local = kind ===' not in html
+    assert 'const endpoints = { local: "", http: "" }' in html
+
+
+async def test_status_is_unknown_without_live_state(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env", log_provider=lambda _: [])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        page = await client.get("/status")
+        status = await client.get("/api/status")
+    assert "Current state: <strong>UNKNOWN</strong>" in page.text
+    assert status.json()["state"] == "UNKNOWN"
+    assert status.json()["state_source"] == "unavailable"
+
+
+async def test_ha_only_save_requires_new_or_existing_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HASS_TOKEN", raising=False)
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings", data=_valid_form(ha_only="true"))
+        assert response.status_code == 422
+        assert "HASS_TOKEN" in response.text
+        assert not cfg.exists()
+        env.write_text("HASS_TOKEN=existing-token\n")
+        response = await client.post("/settings", data=_valid_form(ha_only="true"))
+        assert response.status_code == 303

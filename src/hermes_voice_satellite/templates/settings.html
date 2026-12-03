@@ -3,7 +3,7 @@
 {% block content %}
   {% if saved %}
     <div class="alert alert-ok" role="status">
-      Settings saved. Changes take effect the next time the satellite service starts.
+      Settings saved. Restart the satellite service to apply changes.
     </div>
   {% endif %}
   {% if error %}
@@ -72,11 +72,25 @@
           <p class="hint">Model name sent to that endpoint on every chat request.</p>
         </div>
         <div class="field">
+          <label for="hermes_session_id">Hermes session ID (optional)</label>
+          <input id="hermes_session_id" name="hermes_session_id" type="text" maxlength="128" value="{{ values.hermes.session_id }}">
+          <p class="hint">Letters, numbers, dots, underscores and hyphens only.</p>
+        </div>
+        <div class="field">
           <label for="reply_language">Reply language</label>
           <input id="reply_language" name="reply_language" type="text" required
                  placeholder="el" value="{{ values.hermes.reply_language }}">
           <p class="hint">ISO code of the language Hermes answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
         </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Home Assistant</h2>
+      <div class="grid">
+        <div class="field"><label for="ha_url">Home Assistant URL</label><input id="ha_url" name="ha_url" type="url" required value="{{ values.homeassistant.url }}"></div>
+        <div class="field"><label for="ha_only">Home Assistant only</label><select id="ha_only" name="ha_only"><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Off</option><option value="true" {% if values.homeassistant.only %}selected{% endif %}>On</option></select><p class="hint">Disable Hermes fallback for requests not handled by Home Assistant.</p></div>
+        <div class="field"><label for="ha_token">Home Assistant token {% if secret_status.HASS_TOKEN %}<span class="badge badge-ok">configured</span>{% endif %}</label><input id="ha_token" name="ha_token" type="password" value="" autocomplete="new-password" placeholder="Leave blank to keep existing token"></div>
       </div>
     </section>
 
@@ -163,10 +177,16 @@
     for (const kind of ["stt", "tts"]) {
       const provider = document.getElementById(kind + "_provider");
       const endpoint = document.getElementById(kind + "_uri");
-      const local = kind === "stt" ? "tcp://127.0.0.1:10300" : "tcp://127.0.0.1:10200";
+      const endpoints = { local: "", http: "" };
+      endpoints[provider.value] = endpoint.value;
+      let previousProvider = provider.value;
       function update(change) {
         document.querySelectorAll('[data-provider^="' + kind + ':"]').forEach(el => { el.hidden = el.dataset.provider !== kind + ":" + provider.value; });
-        if (change) endpoint.value = provider.value === "local" ? local : "http://127.0.0.1:8000/v1";
+        if (change) {
+          endpoints[previousProvider] = endpoint.value;
+          endpoint.value = endpoints[provider.value];
+          previousProvider = provider.value;
+        }
       }
       provider.addEventListener("change", () => update(true));
       update(false);

@@ -31,6 +31,7 @@ from .config import (
     load_settings,
     load_toml_values,
     read_secret_status,
+    read_env_values,
     validate_env_secrets,
     write_env_secrets,
     write_settings_toml,
@@ -148,28 +149,6 @@ def parse_session_turns(log_lines: Sequence[str]) -> list[dict[str, str]]:
     return turns
 
 
-def read_env_values(path: Path) -> dict[str, str]:
-    """Read KEY=VALUE pairs from an env file without logging any value."""
-    values: dict[str, str] = {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return values
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        key, _, raw = stripped.partition("=")
-        key = key.strip()
-        if not key:
-            continue
-        value = raw.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        values[key] = value
-    return values
-
-
 def append_session_log(log_path: Path | None, event: str, text: str) -> None:
     """Append one structured session line (prompt/response) to the shared log."""
     if log_path is None:
@@ -194,8 +173,8 @@ def resolve_service_state(
     state_provider: Callable[[], SatelliteState] | None = None,
     status_path: Path | None = None,
     log_lines: Sequence[str] = (),
-) -> tuple[SatelliteState, str]:
-    """Resolve current SatelliteState from a live provider, status file, logs, or default."""
+) -> tuple[SatelliteState | None, str]:
+    """Resolve current SatelliteState from a live provider, status file, or logs."""
     if state_provider is not None:
         provided = _parse_satellite_state(state_provider())
         if provided is not None:
@@ -224,7 +203,7 @@ def resolve_service_state(
             if parsed is not None:
                 return parsed, "logs"
 
-    return SatelliteState.IDLE, "default"
+    return None, "unavailable"
 
 
 def _load_values_for_view(config_file: Path) -> tuple[dict[str, dict[str, Any]], str | None]:
@@ -457,6 +436,10 @@ def create_app(
         tts_length_scale: str = Form(""),
         hermes_base_url: str = Form(""),
         hermes_model: str = Form(""),
+        hermes_session_id: str | None = Form(None),
+        ha_url: str | None = Form(None),
+        ha_only: str | None = Form(None),
+        ha_token: str = Form(""),
         reply_language: str = Form(""),
         output_sample_rate: str = Form(""),
         silence_seconds: str = Form(""),
@@ -482,7 +465,7 @@ def create_app(
             "hermes": {
                 "base_url": hermes_base_url,
                 "model": hermes_model,
-                "session_id": base_values["hermes"].get("session_id", ""),
+                "session_id": hermes_session_id if hermes_session_id is not None else base_values["hermes"].get("session_id", ""),
                 "reply_language": reply_language or base_values["hermes"].get("reply_language", "el"),
             },
             "tts": {
@@ -492,7 +475,8 @@ def create_app(
                 "length_scale": tts_length_scale,
             },
             "homeassistant": {
-                **{k: v for k, v in base_values.get("homeassistant", {}).items() if v != ""},
+                "url": ha_url if ha_url is not None else base_values["homeassistant"]["url"],
+                "only": ha_only if ha_only is not None else base_values["homeassistant"]["only"],
             },
             "service": {
                 **base_values["service"],
@@ -508,10 +492,14 @@ def create_app(
             "SATELLITE_NOISE_PSK": satellite_noise_psk,
             "STT_API_KEY": stt_api_key,
             "TTS_API_KEY": tts_api_key,
+            "HASS_TOKEN": ha_token,
         }
 
         try:
             validate_env_secrets(secret_updates)
+            effective_token = ha_token.strip() or read_env_values(env_file).get("HASS_TOKEN", "").strip() or os.environ.get("HASS_TOKEN", "").strip()
+            if str(candidate["homeassistant"]["only"]).lower() in ("true", "1", "yes", "on") and not effective_token:
+                raise ConfigError("HASS_TOKEN is required in Home Assistant-only mode")
             write_settings_toml(config_file, candidate)
             write_env_secrets(env_file, secret_updates)
         except ConfigError as exc:
@@ -691,7 +679,7 @@ def create_app(
             "active_page": "status",
             "logs_page": logs_page,
             "session_page": session_page,
-            "state": state.value,
+            "state": state.value if state is not None else "UNKNOWN",
             "state_source": state_source,
             "valid_states": valid_states,
             "logs": logs_page["items"],
@@ -728,7 +716,7 @@ def create_app(
         )
         return JSONResponse(
             {
-                "state": state.value,
+                "state": state.value if state is not None else "UNKNOWN",
                 "state_source": state_source,
                 "valid_states": valid_states,
                 "logs": logs,

@@ -38,4 +38,5 @@ hermes_voice_satellite = ["templates/*.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["src"]
 testpaths = ["tests"]

@@ -17,120 +17,100 @@ No Home Assistant is involved in the audio or conversation path.
 
 ## 1. Check the host
 
-    python3 --version        # must be >= 3.11
-    docker --version         # optional, for STT/TTS containers
+Check Docker and Compose (`docker --version`, `docker compose version`). Collect
+from the user the satellite address and API encryption key; for Hermes mode,
+the Hermes API base URL and bearer key; for the optional Home Assistant fast
+path, its URL and long-lived token. Do not print secrets. A Python 3.11+ source
+install is an alternative, not a prerequisite for the Docker stack.
 
-Collect from the user (ask, do not assume):
-
-- satellite IP and its `api: encryption: key`
-- Hermes API base URL and `API_SERVER_KEY`
-- STT and TTS host/port (defaults `tcp://HOST:10300`, `tcp://HOST:10200`)
-
-## 2. Install the service
+## 2. Start the unified stack
 
     git clone <repo-url> hermes-voice-satellite
     cd hermes-voice-satellite
+    docker compose -f deploy/docker-compose.yml up -d --build
+    docker compose -f deploy/docker-compose.yml ps
+
+Compose builds the bridge and whisper images and starts the satellite bridge,
+web UI, Wyoming whisper and piper, and the Piper HTTP adapter. Model downloads
+can delay readiness on first start. The one-shot `init` service initializes the
+shared config volume only if the configuration does not already exist. Check
+service logs if a container fails to start.
+
+Open `http://127.0.0.1:8080/` on the Docker host. Configure the satellite,
+its API encryption key, and the Hermes URL and key in Settings. For HA-only mode,
+configure the Home Assistant URL and token and enable HA-only instead; no Hermes
+key is needed. HA-only still requires the satellite, STT and TTS, and supports
+only recognized direct commands, not general conversation. Secrets are write-only.
+After saving, restart the bridge and inspect its logs:
+
+    docker compose -f deploy/docker-compose.yml restart satellite
+    docker compose -f deploy/docker-compose.yml logs -f satellite
+
+The UI and bridge share `/config/satellite.toml` (non-secret settings) and
+`/config/.env` (secrets, mode `0600`) in a Docker volume. The bridge logs to
+Docker; its live status is unavailable in the UI. The bridge loads settings on
+startup; saving in the UI does not restart it. Never
+put secrets into TOML, Git, logs, or chat. Existing config is not overwritten
+by `init` on later starts.
+
+Within Compose, Wyoming endpoints are `tcp://whisper:10300` and
+`tcp://piper:10200`. Host ports 8080 (UI), 10300 (whisper), 10200 (piper),
+and 8093 (Piper HTTP) bind to loopback by default. From another machine use an
+SSH tunnel or deliberately secure any changed exposure. Piper HTTP provides
+`/healthz`, `/v1/models`, and `POST /v1/audio/speech` returning WAV.
+Inside a container, `127.0.0.1` refers to that container, not the Docker host.
+Use `host.docker.internal` for a service on the Docker host, or a reachable LAN
+address for another machine. Host services must listen on an interface reachable
+from Docker. Configure external speech endpoints in Settings if used. Set
+`UI_PORT`, `PIPER_PORT`, `WHISPER_PORT`, or `PIPER_HTTP_PORT` before Compose
+startup to change host ports; the internal service ports stay the same.
+The Compose UI status page does not reliably show bridge status or logs because
+the bridge writes to container output; use `docker compose ... logs satellite`.
+
+## 3. Verify firmware and a voice turn
+
+The device must expose `VOICE_ASSISTANT`, `API_AUDIO`, and `SPEAKER`; stock
+Voice PE firmware may lack `SPEAKER`. See `firmware/README.md` for building,
+flashing and recovery. An ESPHome firmware dashboard is optional, separate from
+the Compose stack, and is not required. Do not work around a
+missing speaker feature. The satellite's health check is only process liveness,
+not proof of a connection or working speech.
+
+Check the satellite logs for connection, then ask the human to trigger the wake
+word, speak a short sentence, and pause. Check for `turn_started`,
+`capture_finalized`, and `playback_completed`, and ask whether playback sounded
+clean. No Home Assistant client may hold the device's single voice subscription.
+
+## 4. Alternative: source installation
+
+Install Python 3.11+, then from the repository root:
+
     python3 -m venv .venv
     .venv/bin/pip install -e ".[test]"
-    .venv/bin/python -m pytest -q      # expect: 175 passed
-
-If tests fail, stop and report the failure. Do not continue.
-
-## 2b. Adopt the Hermes skill
-
-The repo ships the operational skill in `skill/hermes-voice-satellite/`. Install
-it into your skills directory so future sessions load it automatically:
-
-    mkdir -p ~/.hermes/skills/devops
-    cp -r skill/hermes-voice-satellite ~/.hermes/skills/devops/
-
-(If a `hermes` CLI with a skill install command is available, prefer
-`hermes skills install ./skill/hermes-voice-satellite`.) Verify with
-`skills_list` / a new session: `hermes-voice-satellite` must appear under
-`devops`. If an older copy exists, replace it, do not merge by hand.
-
-## 3. Start STT, TTS, and (optional) Web UI
-
-If the user already runs Wyoming whisper/piper, skip those services. Otherwise
-use `deploy/docker-compose.yml` (ships `whisper`, `piper`, and `ui`, all
-published strictly on `127.0.0.1`):
-
-    docker compose -f deploy/docker-compose.yml up -d whisper piper
-    docker logs --tail 5 whisper    # expect a final "Ready"
-    docker logs --tail 5 piper     # expect a final "Ready"
-
-The faster-whisper image is local (`local/wyoming-faster-whisper`); build it
-from `deploy/faster-whisper/Dockerfile` if it is missing:
-
-    docker build -t local/wyoming-faster-whisper deploy/faster-whisper
-
-To also start the configuration web UI in Compose (mounted read-write on the
-shared `config` volume at `/config`, reachable at `http://127.0.0.1:8080`):
-
-    docker compose -f deploy/docker-compose.yml up -d ui
-
-## 4. Verify the satellite firmware
-
-    export SATELLITE_HOST=<ip>
-    export SATELLITE_NOISE_PSK='<psk>'
-    .venv/bin/python scripts/check_satellite.py    # expect exit 0
-
-Exit 1 lists missing features. The most common blocker is missing `SPEAKER`
-on stock Voice PE firmware: flash `firmware/` (see `firmware/README.md`), do
-not try to work around it.
-
-## 5. Configure
-
-Settings live in two files:
-
-- **Non-secret settings**: `satellite.toml` (or `/config/satellite.toml` when
-  using the shared Docker Compose `config` volume).
-- **Secrets**: `.env` with `0600` permissions (or `/config/.env` in the shared
-  Docker Compose `config` volume). Secrets are rejected in `satellite.toml`.
-
-To configure manually:
-
-    cp .env.example .env            # fill values in, chmod 600 .env, never commit .env
+    .venv/bin/python -m pytest -q
+    cp .env.example .env
+    chmod 600 .env
     cp satellite.example.toml satellite.toml
 
-Or start the local web UI (binds `127.0.0.1:8080` by default) to edit settings
-and write `.env` (`0600`) / `satellite.toml` from a browser:
-
-    .venv/bin/hermes-voice-satellite-ui --config satellite.toml --env-file .env
-
-Open `http://127.0.0.1:8080/` for settings (secrets are write-only and never
-displayed back) and `http://127.0.0.1:8080/status` for the `SatelliteState` and
-recent log lines. The UI intentionally does not include a restart button;
-restart the service manually or via systemd/Docker after saving changes.
-
-Required environment variables:
-
-- `API_SERVER_KEY` (Hermes API bearer key)
-- `SATELLITE_NOISE_PSK` (or `SATELLITE_PASSWORD`)
-
-Common settings:
-
-- `SATELLITE_HOST`
-- `HERMES_BASE_URL` (default `http://127.0.0.1:8642/v1`)
-- `HERMES_MODEL` (default `hermes-agent`)
-- `STT_URI`, `STT_MODEL` (default `small`), `STT_LANGUAGE` (default `el`)
-- `TTS_URI`, `TTS_VOICE`, `TTS_LENGTH_SCALE` (default `1.15`)
-- `OUTPUT_SAMPLE_RATE`: set it to the rate the satellite speaker expects.
-  For the Voice PE firmware in `firmware/` use `48000`.
-
-## 6. Run and verify
+Configure reachable Wyoming STT/TTS and Hermes (or HA-only) endpoints in the
+TOML and put secrets only in `.env`. Verify firmware with exported
+`SATELLITE_HOST` and `SATELLITE_NOISE_PSK` using
+`.venv/bin/python scripts/check_satellite.py`. Then run:
 
     set -a; . ./.env; set +a
     .venv/bin/hermes-voice-satellite --config satellite.toml
 
-Expect in the logs:
+For the optional source UI, run `.venv/bin/hermes-voice-satellite-ui --config
+satellite.toml --env-file .env`; it binds to loopback by default. Restart the
+source service after saving settings. For Voice PE firmware in this repository,
+set the output sample rate to 48000. See `README.md` for complete settings.
 
-    service_starting ... satellite_connected ...
+## 5. Adopt the Hermes skill (optional)
 
-Then ask the human to trigger the wake word, speak one short sentence and
-pause. Expect `turn_started`, `capture_finalized`, `playback_completed`.
-`playback_completed` alone does not prove the sound is good: ask the human
-if it was clean.
+The operational skill is in `skill/hermes-voice-satellite/`. Install it with
+`hermes skills install ./skill/hermes-voice-satellite` if supported, or copy it
+to `~/.hermes/skills/devops/` and verify it appears in a new session. Replace an
+older copy rather than merging it by hand.
 
 ## 7. Common problems
 

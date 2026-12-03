@@ -1,91 +1,125 @@
-# Local Wyoming STT (faster-whisper), TTS (piper), and web UI for hermes-voice-satellite.
-#
-#   docker compose -f deploy/docker-compose.yml up -d
-#
-# Hosts: the service reaches STT/TTS at tcp://127.0.0.1:10300 and tcp://127.0.0.1:10200
-# (or the container service names whisper:10300 / piper:10200 on the compose network).
-# All published host ports are pinned to 127.0.0.1.
+# Run from the repository root: docker compose -f deploy/docker-compose.yml up -d --build
 services:
-  piper-volume-init:
-    image: pank85/hermes-voice-satellite:latest
+  init:
+    build:
+      context: ..
+    image: hermes-voice-satellite:local
     user: "0:0"
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["chown 10001:10001 /piper-data && chmod u+rwx /piper-data"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mkdir -p /config /piper-data
+        chown 10001:10001 /config /piper-data
+        if [ ! -e /config/satellite.toml ]; then
+          sed -e 's|tcp://127.0.0.1:10300|tcp://whisper:10300|' \
+              -e 's|tcp://127.0.0.1:10200|tcp://piper:10200|' \
+              -e 's|http://127.0.0.1:8642/v1|http://host.docker.internal:8642/v1|' \
+              /app/satellite.example.toml > /config/satellite.toml
+          chown 10001:10001 /config/satellite.toml
+        fi
     volumes:
+      - config:/config
       - piper-data:/piper-data
     restart: "no"
 
   piper:
     image: rhasspy/wyoming-piper:latest
-    container_name: piper
     depends_on:
-      piper-volume-init:
+      init:
         condition: service_completed_successfully
     restart: unless-stopped
     command: ["--voice", "el_GR-rapunzelina-medium", "--length-scale", "1.15"]
     ports:
-      - "127.0.0.1:10200:10200"
+      - "127.0.0.1:${PIPER_PORT:-10200}:10200"
     volumes:
       - piper-data:/data
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 10200), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
 
   whisper:
-    image: local/wyoming-faster-whisper:latest
-    container_name: whisper
+    build:
+      context: ./faster-whisper
+    image: hermes-wyoming-whisper:local
     restart: unless-stopped
     command: ["--uri", "tcp://0.0.0.0:10300", "--data-dir", "/data", "--download-dir", "/data", "--model", "small", "--language", "el", "--compute-type", "int8", "--stt-library", "faster-whisper"]
     ports:
-      - "127.0.0.1:10300:10300"
+      - "127.0.0.1:${WHISPER_PORT:-10300}:10300"
     volumes:
       - whisper-data:/data
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 10300), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
 
   ui:
+    image: hermes-voice-satellite:local
     build:
       context: ..
-      dockerfile: Dockerfile
-    image: pank85/hermes-voice-satellite:latest
-    container_name: hermes-voice-satellite-ui
     depends_on:
-      piper-volume-init:
+      init:
         condition: service_completed_successfully
     environment:
       PIPER_PREVIEW_URI: tcp://piper:10200
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     entrypoint: ["hermes-voice-satellite-ui"]
-    command:
-      - "--host"
-      - "0.0.0.0"
-      - "--port"
-      - "8080"
-      - "--config"
-      - "/config/satellite.toml"
-      - "--env-file"
-      - "/config/.env"
-      - "--log-file"
-      - "/config/satellite.log"
-      - "--status-file"
-      - "/config/status.json"
-      - "--piper-voices-dir"
-      - "/piper-data"
+    command: ["--host", "0.0.0.0", "--port", "8080", "--config", "/config/satellite.toml", "--env-file", "/config/.env", "--piper-voices-dir", "/piper-data"]
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${UI_PORT:-8080}:8080"
     volumes:
-      - config:/config:rw
-      - piper-data:/piper-data:rw
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
+      - config:/config
+      - piper-data:/piper-data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  satellite:
+    image: hermes-voice-satellite:local
+    build:
+      context: ..
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    entrypoint: ["python", "/app/satellite-entrypoint.py"]
+    volumes:
+      - config:/config
+    # Liveness only: the bridge does not expose satellite connection readiness.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; assert b'hermes-voice-satellite' in open('/proc/1/cmdline', 'rb').read(); os.kill(1, 0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  piper-http:
+    image: hermes-voice-satellite:local
+    build:
+      context: ..
+    entrypoint: ["piper-http"]
+    environment:
+      PIPER_URI: tcp://piper:10200
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PIPER_HTTP_PORT:-8093}:8093"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8093/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   piper-data:

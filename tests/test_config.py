@@ -324,6 +324,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
         "SATELLITE_NOISE_PSK": False,
         "STT_API_KEY": False,
         "TTS_API_KEY": False,
+        "HASS_TOKEN": False,
     }
 
     write_env_secrets(
@@ -339,6 +340,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
         "SATELLITE_NOISE_PSK": True,
         "STT_API_KEY": False,
         "TTS_API_KEY": False,
+        "HASS_TOKEN": False,
     }
 
     # Updating one secret while leaving the other blank keeps the other intact.
@@ -369,3 +371,20 @@ def test_speech_api_keys_are_separate_and_hidden() -> None:
     assert settings.tts_api_key == "tts-secret"
     assert "stt-secret" not in repr(settings)
     assert "tts-secret" not in repr(settings)
+
+
+def test_ha_only_requires_token_without_requiring_hermes_key() -> None:
+    with pytest.raises(ConfigError, match="HASS_TOKEN"):
+        load_settings(environ={"SATELLITE_HOST": "satellite", "HASS_ONLY": "true"})
+    settings = load_settings(environ={"SATELLITE_HOST": "satellite", "HASS_ONLY": "true", "HASS_TOKEN": "token"})
+    assert settings.ha_only
+    assert settings.hermes_api_key == ""
+
+
+def test_env_reader_round_trips_escaped_secrets(tmp_path: Path) -> None:
+    from hermes_voice_satellite.config import read_env_values, write_env_secrets
+
+    path = tmp_path / ".env"
+    secret = 'a\\"$`b'
+    write_env_secrets(path, {"HASS_TOKEN": secret})
+    assert read_env_values(path)["HASS_TOKEN"] == secret

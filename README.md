@@ -54,44 +54,65 @@ Assistant dependency.
 
 ### Docker (recommended)
 
-You need: a Home Assistant Voice PE (or compatible ESPHome satellite) with this
-repo's firmware, Docker, and reachable whisper (STT) and piper (TTS) servers.
+You need Docker Compose and an ESPHome voice satellite with compatible firmware
+(see [Firmware matters](#firmware-matters)). Start the complete stack from the
+repository root:
 
 ```bash
 git clone https://github.com/pank85/hermes-voice-satellite
 cd hermes-voice-satellite
-
-# 1. Configure
-cp .env.example .env                    # device address, keys, STT/TTS hosts
-cp satellite.example.toml satellite.toml # Hermes URL, voice, language
-
-# 2. Build
-docker build -t hermes-voice-satellite .
-
-# 3. Run the voice service and the web UI
-docker run -d --name hvs --network host --env-file .env \
-  -v "$PWD/satellite.toml:/config/satellite.toml" \
-  hermes-voice-satellite --config /config/satellite.toml
-
-docker run -d --name hvs-ui --network host --env-file .env \
-  -v "$PWD/satellite.toml:/config/satellite.toml" \
-  --entrypoint hermes-voice-satellite-ui hermes-voice-satellite
+docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml ps
 ```
 
-Open http://localhost:8080 to change settings, download voices, and control the
-device (wake sensitivity, LED, mute) without touching Home Assistant.
+On first start the satellite container restarts until its required settings are
+provided. Open http://127.0.0.1:8080 on the Docker host. In Settings enter the satellite
+address and encryption key, and either the Hermes API URL and key or the Home
+Assistant-only settings described below. Save, then restart the bridge so it
+loads the saved settings and secrets:
 
-Then say the wake word, speak, and pause - the reply plays on the device.
+```bash
+docker compose -f deploy/docker-compose.yml restart satellite
+docker compose -f deploy/docker-compose.yml logs -f satellite
+```
+
+The `init` service initializes a shared Docker volume with a configuration file
+only when it does not already exist. The UI and satellite share that volume at
+`/config`: settings are in `satellite.toml` and secrets are in `.env` (mode
+`0600`). The satellite reads them on startup and writes logs to Docker; the UI
+cannot restart it or show live bridge status. Keep secrets out of TOML, Git, and command output.
+Existing volume contents are not replaced on subsequent starts.
+
+Compose includes Wyoming whisper and piper; within the Compose network their
+addresses are `tcp://whisper:10300` and `tcp://piper:10200`. The default
+configuration uses those names. Container `localhost` means that container,
+not the Docker host: use `host.docker.internal` for a service on the Docker
+host, or a reachable LAN address for a different machine. Configure Hermes,
+Home Assistant, or external STT/TTS accordingly. A host service must listen
+on an interface reachable from the container, not just host loopback.
+
+By default, the UI (8080), Wyoming Piper (10200), Wyoming whisper (10300),
+and Piper HTTP (8093) are published on host loopback only. To access the UI
+from another machine use an SSH tunnel, or deliberately change the binding and
+secure access; the UI is not an authenticated public service. Piper HTTP exposes
+`GET /healthz`, `GET /v1/models`, and `POST /v1/audio/speech` (WAV output).
+The first startup can take time while speech models download. Set Compose host
+ports with `UI_PORT`, `PIPER_PORT`, `WHISPER_PORT`, or `PIPER_HTTP_PORT` before
+starting; container-to-container ports remain unchanged. An ESPHome firmware
+dashboard is optional and is not included in this stack; see
+[`firmware/README.md`](firmware/README.md) for standalone firmware tooling.
 
 ### Home Assistant fast path
 
 Set the HA URL and a long-lived token (`HASS_URL` / `HASS_TOKEN` in `.env`, or
-`[homeassistant] url` / `token` in `satellite.toml`). Simple commands like
+`[homeassistant] url` in `satellite.toml`; the token is environment-only). Simple commands like
 "turn on the Buddha light" are then executed directly against HA, without an LLM.
 
 To run the container as **HA-only**, set `HASS_ONLY=true` (or `only = true` under
 `[homeassistant]`): every request goes through the fast path and nothing ever
-reaches an LLM - unmatched commands just answer "didn't understand".
+reaches an LLM - unmatched commands just answer "didn't understand". HA-only
+still needs the satellite and working STT/TTS; it handles only supported direct
+commands, not general conversation. `HASS_TOKEN` remains required.
 
 ## Quick start (from source, for development)
 
@@ -339,42 +360,21 @@ runtime settings without editing files by hand:
 - **Write-only secrets**: `API_SERVER_KEY` and `SATELLITE_NOISE_PSK` are never
   rendered back to the browser. Submitting a value writes it into `.env` with
   `0600` permissions; leaving the input blank preserves the existing secret.
-- **Status page** (`/status`, JSON at `/api/status`): displays the current
-  `SatelliteState` (`idle`, `capturing`, `processing`, `playing`) and the last
-  N log lines (`?lines=50`).
+- **Status page** (`/status`, JSON at `/api/status`): reads status and log
+  files when the service writes them. In the Compose deployment the satellite
+  writes to container output, not those files, so the UI does not reliably show
+  bridge state or logs. Use `docker compose -f deploy/docker-compose.yml logs satellite`.
 - **No restart button**: restarting the satellite service is handled outside
   the UI (no Docker socket access).
 
-### Docker and local STT/TTS containers
+### Docker operations
 
-Build the service image from the repository root (`python:3.12-slim`, non-root
-`appuser`):
-
-```bash
-docker build -t pank85/hermes-voice-satellite .
-```
-
-Run local faster-whisper (port `10300`), piper (port `10200`), and the web UI
-(port `8080`) with `deploy/docker-compose.yml`:
-
-```bash
-docker build -t local/wyoming-faster-whisper deploy/faster-whisper
-docker compose -f deploy/docker-compose.yml up -d
-```
-
-- All host ports (`10200`, `10300`, `8080`) are published strictly on
-  `127.0.0.1`.
-- The `ui` service mounts the shared `config` volume read-write at `/config`,
-  storing non-secret settings in `/config/satellite.toml` and secrets in
-  `/config/.env` (`0600`).
-- To run the containerized satellite service against the same `config` volume:
-
-```bash
-docker run --rm \
-  -v deploy_config:/config:ro \
-  --env-file .env \
-  pank85/hermes-voice-satellite --config /config/satellite.toml
-```
+See [Docker installation](#docker-recommended) for the unified stack. Saving
+settings or secrets in the UI does not restart the bridge; run
+`docker compose -f deploy/docker-compose.yml restart satellite` after changes.
+View logs with `docker compose -f deploy/docker-compose.yml logs -f satellite`.
+The bridge health check is a process liveness check, not proof that the satellite
+is connected or that speech services are ready. Verify a real voice turn.
 
 The whisper model loads once at container start and stays in RAM. On a
 4-core CPU without GPU, `small` is the sweet spot (~2.7 s per short phrase);

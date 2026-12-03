@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY")
+SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN")
 _ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN"})
 _PLAIN_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:+=-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
@@ -247,7 +247,8 @@ def _build_settings(
     satellite_host = _parse_non_empty_str(raw_host, "satellite_host")
 
     raw_api_key = env.get("API_SERVER_KEY")
-    if require_api_key:
+    ha_only = _parse_bool(_pick("homeassistant", "only", "HASS_ONLY", "false"), "ha_only")
+    if require_api_key and not ha_only:
         if raw_api_key is None or not raw_api_key.strip():
             raise ConfigError("API_SERVER_KEY environment variable is required")
         hermes_api_key = raw_api_key.strip()
@@ -292,8 +293,9 @@ def _build_settings(
         allowed_schemes=frozenset({"http", "https"}),
         require_port=False,
     )
-    ha_token = _pick("homeassistant", "token", "HASS_TOKEN", "") or None
-    ha_only = _parse_bool(_pick("homeassistant", "only", "HASS_ONLY", "false"), "ha_only")
+    ha_token = env.get("HASS_TOKEN", "").strip() or None
+    if require_api_key and ha_only and not ha_token:
+        raise ConfigError("HASS_TOKEN environment variable is required in Home Assistant-only mode")
     hermes_base_url = _validate_uri(
         _pick("hermes", "base_url", "HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
         "hermes_base_url",
@@ -445,7 +447,7 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
             "reply_language": defaults.reply_language,
         },
         "homeassistant": {
-            "url": defaults.ha_url or "",
+            "url": defaults.ha_url or "http://127.0.0.1:8123",
             "only": defaults.ha_only,
         },
         "tts": {
@@ -555,12 +557,33 @@ def write_settings_toml(
 
 def _unquote_env_value(raw: str) -> str:
     value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-        inner = value[1:-1]
-        if value[0] == '"':
-            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+    if len(value) < 2 or value[0] != value[-1] or value[0] not in ('"', "'"):
+        return value
+    inner = value[1:-1]
+    if value[0] == "'":
         return inner
-    return value
+    result: list[str] = []
+    i = 0
+    while i < len(inner):
+        if inner[i] == "\\" and i + 1 < len(inner) and inner[i + 1] in '\\"$`':
+            i += 1
+        result.append(inner[i])
+        i += 1
+    return "".join(result)
+
+
+def read_env_values(path: str | Path) -> dict[str, str]:
+    """Read environment values, decoding the escapes used by the secret writer."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    values: dict[str, str] = {}
+    for line in lines:
+        match = _ENV_LINE_RE.match(line)
+        if match:
+            values[match.group(1)] = _unquote_env_value(match.group(2))
+    return values
 
 
 def _format_env_value(value: str) -> str:

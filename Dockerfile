@@ -8,6 +8,8 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY satellite.example.toml /app/satellite.example.toml
+COPY deploy/satellite-entrypoint.py /app/satellite-entrypoint.py
 
 RUN pip install --no-cache-dir . \
     && apt-get update \
