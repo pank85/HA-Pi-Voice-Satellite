@@ -117,7 +117,7 @@ async def run_service(
         stt = _make_stt(settings)
         chat = HermesChat(settings, http_client=http_client)
         tts = _make_tts(settings)
-        pipeline = ConversationPipeline(stt, chat, tts)
+        pipeline = ConversationPipeline(stt, chat, tts, language=settings.stt_language)
         service = (
             service_factory(settings, pipeline)
             if service_factory is not None

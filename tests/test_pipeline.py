@@ -276,3 +276,20 @@ async def test_pipeline_marks_answer_for_tts_style() -> None:
     pipeline = ConversationPipeline(FakeSTT("q"), RecordingChat(), FakeTTS())
     await pipeline.respond(_sample_pcm())
     assert seen == [VOICE_STYLE_PROMPT]
+
+
+async def test_pipeline_voice_prompt_follows_configured_language() -> None:
+    from hermes_voice_satellite.pipeline import build_voice_style_prompt
+
+    seen: list[str | None] = []
+
+    class RecordingChat:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
+            seen.append(system)
+            return "Ok."
+
+    pipeline = ConversationPipeline(FakeSTT("q"), RecordingChat(), FakeTTS(), language="en")
+    await pipeline.respond(_sample_pcm())
+    assert seen == [build_voice_style_prompt("en")]
+    assert "Αγγλικά" in seen[0]
+    assert "Ελληνικά" not in seen[0]

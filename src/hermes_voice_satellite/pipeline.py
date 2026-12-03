@@ -33,14 +33,35 @@ StageCallback = Callable[[str, str | None], None]
 AudioCallback = Callable[[PCM], Awaitable[None]]
 
 # The answer is spoken by the satellite speaker, so ask for speakable output.
-VOICE_STYLE_PROMPT = (
-    "Η απάντησή σου θα ακουστεί από ηχείο ως ομιλία (TTS). "
-    "Απάντα σύντομα (2-4 προτάσεις), σε φυσικό προφορικό λόγο, "
-    "χωρίς URLs, logs, κώδικα, πίνακες, markdown ή emoji. "
-    "Για εντολές σε συσκευές εκτέλεσε αμέσως: μία αναζήτηση με το όνομα της συσκευής "
-    "και μετά κατευθείαν την ενέργεια. Μην ανακοινώνεις ενδιάμεσα βήματα και μην "
-    "κάνεις δεύτερη αναζήτηση σε άλλη κατηγορία εκτός αν δεν βρεθεί τίποτα."
-)
+_SPOKEN_LANGUAGE_NAMES = {
+    "el": "Ελληνικά",
+    "en": "Αγγλικά",
+    "de": "Γερμανικά",
+    "fr": "Γαλλικά",
+    "it": "Ιταλικά",
+    "es": "Ισπανικά",
+    "pt": "Πορτογαλικά",
+}
+
+
+def build_voice_style_prompt(language: str = "el") -> str:
+    """System instruction for turns whose answer is spoken by the satellite."""
+    code = (language or "el").strip().lower()
+    name = _SPOKEN_LANGUAGE_NAMES.get(code, code)
+    return (
+        "Η απάντησή σου θα ακουστεί από ηχείο ως ομιλία (TTS). "
+        f"Γράψε ΜΟΝΟ στα {name}. "
+        "Απάντα σύντομα (2-4 προτάσεις), σε φυσικό προφορικό λόγο. "
+        "Μη χρησιμοποιείς URLs, logs, κώδικα, πίνακες, markdown, emoji, bullets, "
+        "παύλες ή άλλα σύμβολα που δεν προφέρονται - μόνο απλές προτάσεις με "
+        "τελείες, κόμματα και ερωτηματικά. "
+        "Για εντολές σε συσκευές εκτέλεσε αμέσως: μία αναζήτηση με το όνομα της συσκευής "
+        "και μετά κατευθείαν την ενέργεια. Μην ανακοινώνεις ενδιάμεσα βήματα και μην "
+        "κάνεις δεύτερη αναζήτηση σε άλλη κατηγορία εκτός αν δεν βρεθεί τίποτα."
+    )
+
+
+VOICE_STYLE_PROMPT = build_voice_style_prompt("el")
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?;·…])\s+|\n+")
 DEFAULT_SPEECH_CHUNK_CHARS = 400
@@ -85,10 +106,13 @@ class ConversationPipeline:
         stt: STTAdapter,
         chat: ChatAdapter,
         tts: TTSAdapter,
+        *,
+        language: str = "el",
     ) -> None:
         self._stt = stt
         self._chat = chat
         self._tts = tts
+        self._voice_prompt = build_voice_style_prompt(language)
 
     async def respond(
         self,
@@ -120,7 +144,7 @@ class ConversationPipeline:
 
         if on_stage is not None:
             on_stage("intent_start", None)
-        raw_reply = await self._chat.complete(transcript, system=VOICE_STYLE_PROMPT)
+        raw_reply = await self._chat.complete(transcript, system=self._voice_prompt)
         if not isinstance(raw_reply, str):
             raise ServiceError("Chat adapter returned non-text reply", stage="hermes")
         reply = raw_reply.strip()
