@@ -506,3 +506,13 @@ async def test_voices_page_lists_and_download_route(tmp_path: Path, monkeypatch)
     assert resp.status_code == 303
     assert resp.headers["location"] == "/voices?downloaded=el_GR-nova-high"
     assert calls == ["el_GR-nova-high"]
+
+
+async def test_voice_download_fails_cleanly_without_directory(tmp_path: Path) -> None:
+    from hermes_voice_satellite.ui import download_piper_voice
+
+    missing = tmp_path / "nope"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as client:
+        with pytest.raises(ConfigError):
+            await download_piper_voice(missing, "el_GR-joy-medium", client=client)
+    assert not missing.exists()

@@ -7,6 +7,9 @@
   {% if error %}
     <div class="alert alert-err">{{ error }}</div>
   {% endif %}
+  {% if not local_piper %}
+    <div class="alert alert-err">TTS goes through {{ tts_uri }} (LiteLLM/HTTP), not local Piper - voices here only matter if that upstream is routed to this Piper.</div>
+  {% endif %}
   {% if not voices_dir %}
     <div class="alert alert-err">Voices directory is not configured (PIPER_VOICES_DIR / --piper-voices-dir).</div>
   {% endif %}

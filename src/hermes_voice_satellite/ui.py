@@ -305,7 +305,8 @@ async def download_piper_voice(
 ) -> list[str]:
     """Download the .onnx and .onnx.json for a voice; returns the written file names."""
     urls = piper_voice_urls(name)
-    voices_dir.mkdir(parents=True, exist_ok=True)
+    if not voices_dir.is_dir():
+        raise ConfigError("Voices directory not available (is the Piper volume mounted?)")
     written: list[str] = []
     for url in urls:
         target = voices_dir / url.rsplit("/", 1)[-1]
@@ -499,6 +500,7 @@ def create_app(
             except httpx.HTTPError:
                 available = []
         values, _ = _load_values_for_view(config_file)
+        tts_uri = str(values.get("tts", {}).get("uri", ""))
         return templates.TemplateResponse(
             request,
             "voices.html",
@@ -507,6 +509,8 @@ def create_app(
                 "installed": installed,
                 "available": available,
                 "current_voice": values.get("tts", {}).get("voice", ""),
+                "tts_uri": tts_uri,
+                "local_piper": tts_uri.startswith("tcp://"),
                 "voices_dir": str(resolved_voices_dir) if resolved_voices_dir else "",
                 "downloaded": downloaded,
                 "error": error,
