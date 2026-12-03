@@ -1,0 +1,11 @@
+{% macro pager(page, label, anchor) %}
+{% if page.pages > 1 %}
+<nav class="pagination" aria-label="{{ label }} pages">
+  <span class="hint">Showing {{ page.start }}–{{ page.end }} of {{ page.total }} · Page {{ page.number }} of {{ page.pages }}</span>
+  <span class="pagination-links">
+    {% if page.previous %}<a href="{{ page.previous }}" aria-label="Previous {{ label }} page">Previous</a>{% else %}<span aria-disabled="true">Previous</span>{% endif %}
+    {% if page.next %}<a href="{{ page.next }}" aria-label="Next {{ label }} page">Next</a>{% else %}<span aria-disabled="true">Next</span>{% endif %}
+  </span>
+</nav>
+{% endif %}
+{% endmacro %}

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_pagination.html" import pager %}
 {% block title %}Status — Hermes Voice Satellite{% endblock %}
 {% block content %}
   <section class="card">
@@ -14,10 +15,11 @@
     </p>
   </section>
 
-  <section class="card">
+  <section class="card" id="session_page">
     <h2>Session (prompt / response)</h2>
     <form method="post" action="/session/send" class="session-form">
-      <input name="text" type="text" placeholder="Γράψε στο ίδιο Hermes session..." required>
+      <label for="session-text">Message to Hermes</label>
+      <input id="session-text" name="text" type="text" placeholder="Γράψε στο ίδιο Hermes session..." required>
       <button type="submit">Send</button>
     </form>
     <p class="hint">
@@ -33,6 +35,7 @@
           </div>
         {% endfor %}
       </div>
+      {{ pager(session_page, 'conversation', 'session_page') }}
     {% else %}
       <p class="hint">
         No conversation yet. Talk to the satellite and the transcript plus the
@@ -41,7 +44,7 @@
     {% endif %}
   </section>
 
-  <section class="card">
+  <section class="card" id="log_page">
     <h2>Recent Logs (last {{ line_limit }} lines)</h2>
     <form method="get" action="/status" style="margin-bottom: 0.85rem; display: flex; gap: 0.5rem; align-items: center;">
       <label for="lines">Lines:</label>
@@ -51,6 +54,7 @@
     {% if logs %}
       <pre class="logs">{% for line in logs %}{{ line }}
 {% endfor %}</pre>
+      {{ pager(logs_page, 'logs', 'log_page') }}
     {% else %}
       <p class="hint">No log lines available yet.</p>
     {% endif %}

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% from "_pagination.html" import pager %}
 {% block title %}Device Options - Hermes Voice Satellite{% endblock %}
 {% block content %}
-<div class="card">
+<div class="card" id="page">
   <h2>Device options</h2>
   {% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
   {% if status %}<div class="alert alert-ok" role="status">{{ status }}</div>{% endif %}
@@ -13,6 +14,7 @@
     <span class="hint">{% if 'sensitivity' in control.name|lower %}Controls how easily the device wakes.{% elif 'wake' in control.name|lower %}Controls the device wake-word behavior.{% elif control.kind == 'switch' %}Enables or disables this device option.{% elif control.kind == 'select' %}Selects the operating option for this setting.{% elif control.kind == 'number' %}Adjusts this setting within its supported range.{% else %}Runs this device action.{% endif %}</span>
     <form action="/device/{{ control.key }}" method="post">
       <input type="hidden" name="action" value="{{ control.kind }}">
+      <input type="hidden" name="page" value="{{ controls_page.number }}">
       {% if control.kind == 'switch' %}
         <label for="value-{{ control.key }}">Set {{ control.name }}</label>
         <select id="value-{{ control.key }}" name="value" required>{% if control.value is none %}<option value="" selected disabled>Choose an action</option>{% endif %}<option value="on"{% if control.value is sameas true %} selected{% endif %}>On</option><option value="off"{% if control.value is sameas false %} selected{% endif %}>Off</option></select>
@@ -27,5 +29,6 @@
     </form>
   </div>
   {% endfor %}
+  {{ pager(controls_page, 'device controls', 'page') }}
 </div>
 {% endblock %}

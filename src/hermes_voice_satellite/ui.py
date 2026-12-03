@@ -47,6 +47,24 @@ _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 
 
+def _page(items: Sequence[Any], request: Request, parameter: str, *, size: int = 10, latest: bool = False) -> dict[str, Any]:
+    total = len(items)
+    pages = max(1, (total + size - 1) // size)
+    try:
+        number = int(request.query_params.get(parameter, str(pages if latest else 1)))
+    except ValueError:
+        number = pages if latest else 1
+    number = max(1, min(number, pages))
+    end = total - (pages - number) * size if latest else min(number * size, total)
+    start = max(0, end - size) if latest else (number - 1) * size
+    def url(page: int) -> str:
+        return str(request.url.include_query_params(**{parameter: page})) + f"#{parameter}"
+    return {"items": items[start:end], "number": number, "pages": pages,
+            "total": total, "start": start + 1 if total else 0, "end": end,
+            "previous": url(number - 1) if number > 1 else None,
+            "next": url(number + 1) if number < pages else None}
+
+
 class LogRingHandler(logging.Handler):
     """Thread-safe bounded in-memory log buffer for UI status inspection."""
 
@@ -502,15 +520,16 @@ def create_app(
         except Exception:
             controls = []
             error = "Device unavailable. Check the connection and settings."
+        controls_page = _page(controls, request, "page")
         return templates.TemplateResponse(
             request, "device.html",
-            {"active_page": "device", "controls": controls, "error": error,
+            {"active_page": "device", "controls": controls_page["items"], "controls_page": controls_page, "error": error,
              "status": {"sent": "Command submitted.", "failed": "Unable to submit the command."}.get(status)},
             headers=_NO_STORE_HEADERS,
         )
 
     @app.post("/device/{key}")
-    async def device_change(request: Request, key: int, action: str = Form(""), value: str = Form("")) -> Response:
+    async def device_change(request: Request, key: int, action: str = Form(""), value: str = Form(""), page: int = Form(1, ge=1)) -> Response:
         origin = request.headers.get("origin")
         if request.headers.get("sec-fetch-site") == "cross-site" or (origin and (urlsplit(origin).scheme, urlsplit(origin).netloc) != (request.url.scheme, request.url.netloc)):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
@@ -519,7 +538,8 @@ def create_app(
             status = "sent"
         except Exception:
             status = "failed"
-        return RedirectResponse(url=f"/device?status={status}", status_code=303, headers=_NO_STORE_HEADERS)
+        page_query = f"&page={page}" if page > 1 else ""
+        return RedirectResponse(url=f"/device?status={status}{page_query}", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.get("/voices", response_class=HTMLResponse)
     async def voices_page(
@@ -539,6 +559,8 @@ def create_app(
                     ]
             except httpx.HTTPError:
                 available = []
+        installed_page = _page(installed, request, "installed_page")
+        available_page = _page(available, request, "available_page")
         values, _ = _load_values_for_view(config_file)
         tts_uri = str(values.get("tts", {}).get("uri", ""))
         return templates.TemplateResponse(
@@ -546,8 +568,10 @@ def create_app(
             "voices.html",
             {
                 "active_page": "voices",
-                "installed": installed,
-                "available": available,
+                "installed": installed_page["items"],
+                "available": available_page["items"],
+                "installed_page": installed_page,
+                "available_page": available_page,
                 "current_voice": values.get("tts", {}).get("voice", ""),
                 "tts_uri": tts_uri,
                 "local_piper": tts_uri.startswith("tcp://"),
@@ -559,10 +583,11 @@ def create_app(
         )
 
     @app.post("/voices/download")
-    async def voices_download(voice: str = Form("")) -> Response:
+    async def voices_download(voice: str = Form(""), installed_page: int = Form(1, ge=1), available_page: int = Form(1, ge=1)) -> Response:
+        page_query = (f"&installed_page={installed_page}" if installed_page > 1 else "") + (f"&available_page={available_page}" if available_page > 1 else "")
         if resolved_voices_dir is None:
             return RedirectResponse(
-                url="/voices?error=" + quote("Voices directory is not configured"),
+                url="/voices?error=" + quote("Voices directory is not configured") + page_query,
                 status_code=303,
                 headers=_NO_STORE_HEADERS,
             )
@@ -577,12 +602,12 @@ def create_app(
             detail = "Voice download failed (cannot write to voices directory)"
         else:
             return RedirectResponse(
-                url="/voices?downloaded=" + quote(voice),
+                url="/voices?downloaded=" + quote(voice) + page_query,
                 status_code=303,
                 headers=_NO_STORE_HEADERS,
             )
         return RedirectResponse(
-            url="/voices?error=" + quote(detail),
+            url="/voices?error=" + quote(detail) + page_query,
             status_code=303,
             headers=_NO_STORE_HEADERS,
         )
@@ -624,13 +649,17 @@ def create_app(
             status_path=resolved_status_path,
             log_lines=logs,
         )
+        logs_page = _page(logs, request, "log_page", size=20, latest=True)
+        session_page = _page(session_turns, request, "session_page", size=20, latest=True)
         context = {
             "active_page": "status",
+            "logs_page": logs_page,
+            "session_page": session_page,
             "state": state.value,
             "state_source": state_source,
             "valid_states": valid_states,
-            "logs": logs,
-            "session_turns": session_turns,
+            "logs": logs_page["items"],
+            "session_turns": session_page["items"],
             "line_limit": lines,
         }
         return templates.TemplateResponse(
