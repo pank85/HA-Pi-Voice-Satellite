@@ -623,14 +623,15 @@ def test_compose_provisions_shared_piper_volume_for_ui() -> None:
     result = subprocess.run(["docker", "compose", "-f", str(compose), "config", "--format", "json"], capture_output=True, text=True, check=True)
     services = json.loads(result.stdout)["services"]
     assert services["init"]["user"] == "0:0"
-    assert services["ui"]["depends_on"]["init"]["condition"] == "service_completed_successfully"
+    assert services["app"]["depends_on"]["init"]["condition"] == "service_completed_successfully"
     init_volumes = {v["source"] for v in services["init"]["volumes"]}
-    ui_volumes = {v["source"] for v in services["ui"]["volumes"]}
+    ui_volumes = {v["source"] for v in services["app"]["volumes"]}
     shared = init_volumes & ui_volumes
     assert any("piper-data" in v for v in shared)
-    # Whisper/Piper run standalone outside this stack.
+    # Whisper/Piper run standalone outside this stack; a single app container runs UI+bridge+satellite.
     assert "piper" not in services and "whisper" not in services
-    assert services["ui"]["environment"]["PIPER_PREVIEW_URI"] == "tcp://host.docker.internal:10200"
+    assert "ui" not in services and "satellite" not in services and "piper-http" not in services
+    assert services["app"]["environment"]["PIPER_PREVIEW_URI"] == "tcp://host.docker.internal:10200"
 
 
 async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
