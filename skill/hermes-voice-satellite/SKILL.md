@@ -84,6 +84,11 @@ satellite speaker. No Home Assistant in the audio or conversation loop.
   `GET /v1/models`, or the proxy health check drops the deployment ("no
   healthy deployments"). Bind it where the proxy container can reach it, not
   just loopback.
+- Long replies are spoken progressively: the pipeline splits the answer at
+  sentence boundaries (~400 chars) and synthesizes the next chunk while the
+  current one plays, so first audio starts early and there is no practical
+  duration ceiling. Keep one TTS stream start/end pair and one run-end per turn
+  when playing chunks.
 - Proxy `model_group_alias` shadows model groups: adding a model via the API
   may create `tts-model -> openai-tts-1`, and requests then fail with
   `You passed in model=openai-tts-1 ... no healthy deployments` unless a
