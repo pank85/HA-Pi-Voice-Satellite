@@ -44,6 +44,17 @@ _SPOKEN_LANGUAGE_NAMES = {
 }
 
 
+_ACK_TEXT = {
+    "el": "Το κοιτάζω.",
+    "en": "Let me check.",
+}
+
+
+def build_ack_text(language: str = "el") -> str:
+    """Short spoken acknowledgement so the user knows the request started."""
+    return _ACK_TEXT.get((language or "el").strip().lower(), _ACK_TEXT["en"])
+
+
 def build_voice_style_prompt(language: str = "el") -> str:
     """System instruction for turns whose answer is spoken by the satellite."""
     code = (language or "el").strip().lower()
@@ -112,6 +123,7 @@ class ConversationPipeline:
         self._stt = stt
         self._chat = chat
         self._tts = tts
+        self._ack_text = build_ack_text(language)
         self._voice_prompt = build_voice_style_prompt(language)
 
     async def respond(
@@ -144,7 +156,23 @@ class ConversationPipeline:
 
         if on_stage is not None:
             on_stage("intent_start", None)
-        raw_reply = await self._chat.complete(transcript, system=self._voice_prompt)
+        chat_task = asyncio.create_task(
+            self._chat.complete(transcript, system=self._voice_prompt)
+        )
+        if on_audio is not None:
+            # Speak a short acknowledgement while Hermes works; never fail the
+            # turn because the ack itself could not be spoken.
+            try:
+                ack_pcm = await self._tts.synthesize(self._ack_text)
+                if isinstance(ack_pcm, PCM) and ack_pcm.audio:
+                    await on_audio(ack_pcm)
+            except (ServiceError, OSError, ValueError):
+                pass
+        try:
+            raw_reply = await chat_task
+        except BaseException:
+            chat_task.cancel()
+            raise
         if not isinstance(raw_reply, str):
             raise ServiceError("Chat adapter returned non-text reply", stage="hermes")
         reply = raw_reply.strip()

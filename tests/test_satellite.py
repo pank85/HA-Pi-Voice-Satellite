@@ -204,7 +204,7 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
 
     class FakeTTS:
         async def synthesize(self, text: str) -> PCM:
-            assert text == "Καλημέρα φίλε"
+            assert text in ("Το κοιτάζω.", "Καλημέρα φίλε")
             return tts_pcm
 
     pipeline = ConversationPipeline(FakeSTT(), FakeChat(), FakeTTS())
@@ -239,9 +239,9 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
         VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_STT_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_START,
+        VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START,
         VoiceAssistantEventType.VOICE_ASSISTANT_INTENT_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START,
-        VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_START,
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_STREAM_END,
         VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END,
@@ -250,19 +250,20 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
         VoiceAssistantEventType.VOICE_ASSISTANT_STT_END,
         {"text": "Γεια σου Ερμή"},
     )
-    assert harness.events[7] == (
+    assert harness.events[8] == (
         VoiceAssistantEventType.VOICE_ASSISTANT_TTS_START,
         {"text": "Καλημέρα φίλε"},
     )
 
-    # Verify raw PCM chunks bounded and exact byte fidelity + pacing
+    # Verify raw PCM chunks bounded and exact byte fidelity + pacing.
+    # The turn speaks a short acknowledgement first, then the reply.
     assert all(len(c) <= PLAYBACK_CHUNK_BYTES for c in harness.audio_chunks)
-    assert len(harness.audio_chunks) == 10
-    assert b"".join(harness.audio_chunks) == tts_audio
+    assert len(harness.audio_chunks) == 20
+    assert b"".join(harness.audio_chunks) == tts_audio * 2
     # Absolute-schedule pacing: total sleeping equals audio duration minus the
-    # prefilled head start.
+    # prefilled head start, for both playback runs.
     assert sum(clock.sleeps) == pytest.approx(
-        0.30 - PLAYBACK_PREFILL_SECONDS, abs=1e-6
+        2 * (0.30 - PLAYBACK_PREFILL_SECONDS), abs=1e-6
     )
 
     stop_event.set()

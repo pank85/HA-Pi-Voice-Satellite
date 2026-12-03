@@ -246,8 +246,10 @@ async def test_pipeline_streams_speech_chunks_to_on_audio() -> None:
     result = await pipeline.respond(_sample_pcm(), on_audio=on_audio)
 
     assert result is None
-    assert tts.calls == expected
-    assert played == [tts.result] * len(expected)
+    from hermes_voice_satellite.pipeline import build_ack_text
+
+    assert tts.calls == [build_ack_text("el"), *expected]
+    assert played == [tts.result] * (len(expected) + 1)
 
 
 async def test_pipeline_chunked_mode_propagates_tts_error() -> None:
