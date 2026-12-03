@@ -1,0 +1,36 @@
+import httpx
+
+from hermes_voice_satellite import ui
+from hermes_voice_satellite.device_control import DeviceControl
+
+
+async def test_device_page_and_submission(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "load_settings", lambda *a, **k: object())
+    calls = []
+    async def listing(settings):
+        return [DeviceControl(1, "Wake word", "switch", True), DeviceControl(2, "Mode", "select", "Low", ["Low", "High"])]
+    async def setting(settings, key, action, value):
+        calls.append((key, action, value))
+    app = ui.create_app(config_path=tmp_path / "x", env_path=tmp_path / "env", device_list=listing, device_set=setting)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        page = await client.get("/device")
+        assert page.status_code == 200
+        assert 'Wake word' in page.text and 'High' in page.text
+        assert page.headers['cache-control'] == 'no-store'
+        assert '<option value="on" selected>' in page.text
+        blocked = await client.post('/device/1', data={'action': 'switch', 'value': 'on'}, headers={'Origin': 'https://evil.example'})
+        assert blocked.status_code == 403
+        response = await client.post('/device/1', data={'action': 'switch', 'value': 'off'})
+    assert response.status_code == 303
+    assert calls == [(1, 'switch', 'off')]
+
+
+async def test_device_errors_do_not_expose_secrets(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "load_settings", lambda *a, **k: object())
+    async def listing(settings):
+        raise RuntimeError('secret-value')
+    app = ui.create_app(config_path=tmp_path / 'x', env_path=tmp_path / 'env', device_list=listing)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        response = await client.get('/device')
+    assert 'secret-value' not in response.text
+    assert 'unavailable' in response.text.lower()

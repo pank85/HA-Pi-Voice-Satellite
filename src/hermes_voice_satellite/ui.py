@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import uvicorn
@@ -34,6 +34,7 @@ from .config import (
     write_env_secrets,
     write_settings_toml,
 )
+from .device_control import list_device_controls, set_device_control
 from .services import HermesChat, ServiceError
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 
@@ -342,6 +343,8 @@ def create_app(
     log_provider: Callable[[int], list[str]] | None = None,
     default_log_lines: int = DEFAULT_LOG_LINES,
     piper_voices_dir: str | Path | None = None,
+    device_list: Callable | None = None,
+    device_set: Callable | None = None,
 ) -> FastAPI:
     """Create the FastAPI web UI application."""
     config_file = Path(config_path)
@@ -453,6 +456,9 @@ def create_app(
                 "model": tts_model or base_values["tts"].get("model", ""),
                 "length_scale": tts_length_scale,
             },
+            "homeassistant": {
+                **base_values.get("homeassistant", {}),
+            },
             "service": {
                 **base_values["service"],
                 "output_sample_rate": output_sample_rate,
@@ -482,6 +488,38 @@ def create_app(
             )
 
         return RedirectResponse(url="/?saved=1", status_code=303, headers=_NO_STORE_HEADERS)
+
+    def _device_settings():
+        environ = dict(os.environ)
+        environ.update(read_env_values(env_file))
+        return load_settings(str(config_file), environ=environ)
+
+    @app.get("/device", response_class=HTMLResponse)
+    async def device_page(request: Request, status: str = "") -> Response:
+        try:
+            controls = await (device_list or list_device_controls)(_device_settings())
+            error = None
+        except Exception:
+            controls = []
+            error = "Device unavailable. Check the connection and settings."
+        return templates.TemplateResponse(
+            request, "device.html",
+            {"active_page": "device", "controls": controls, "error": error,
+             "status": {"sent": "Command submitted.", "failed": "Unable to submit the command."}.get(status)},
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.post("/device/{key}")
+    async def device_change(request: Request, key: int, action: str = Form(""), value: str = Form("")) -> Response:
+        origin = request.headers.get("origin")
+        if request.headers.get("sec-fetch-site") == "cross-site" or (origin and (urlsplit(origin).scheme, urlsplit(origin).netloc) != (request.url.scheme, request.url.netloc)):
+            return Response(status_code=403, headers=_NO_STORE_HEADERS)
+        try:
+            await (device_set or set_device_control)(_device_settings(), key, action, value)
+            status = "sent"
+        except Exception:
+            status = "failed"
+        return RedirectResponse(url=f"/device?status={status}", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.get("/voices", response_class=HTMLResponse)
     async def voices_page(

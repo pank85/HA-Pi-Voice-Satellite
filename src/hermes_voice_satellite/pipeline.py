@@ -120,11 +120,13 @@ class ConversationPipeline:
         *,
         language: str = "el",
         fastpath: object | None = None,
+        ha_only: bool = False,
     ) -> None:
         self._stt = stt
         self._chat = chat
         self._tts = tts
         self._fastpath = fastpath
+        self._ha_only = ha_only
         self._ack_text = build_ack_text(language)
         self._voice_prompt = build_voice_style_prompt(language)
 
@@ -163,6 +165,10 @@ class ConversationPipeline:
             fast_reply = await self._fastpath.handle(transcript)
         if fast_reply is not None:
             reply = fast_reply.strip()
+            if on_stage is not None:
+                on_stage("intent_end", reply)
+        elif self._ha_only:
+            reply = "Δεν το κατάλαβα."
             if on_stage is not None:
                 on_stage("intent_end", reply)
         else:

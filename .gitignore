@@ -9,6 +9,3 @@ firmware/.venv/
 firmware/secrets.yaml
 firmware/.esphome/
 satellite.toml
-
-# Local agent notes / reports
-.ai/

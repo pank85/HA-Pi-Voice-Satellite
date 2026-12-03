@@ -26,7 +26,7 @@ _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "stt": frozenset({"uri", "model", "language"}),
     "hermes": frozenset({"base_url", "model", "session_id", "reply_language"}),
     "tts": frozenset({"uri", "voice", "model", "length_scale"}),
-    "homeassistant": frozenset({"url"}),
+    "homeassistant": frozenset({"url", "only"}),
     "service": frozenset(
         {
             "request_timeout",
@@ -70,6 +70,7 @@ class Settings:
     reply_language: str = "el"
     ha_url: str | None = None
     ha_token: str | None = field(default=None, repr=False)
+    ha_only: bool = False
     tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
     tts_model: str = "tts-1"
@@ -127,6 +128,18 @@ def _parse_positive_float(value: Any, name: str) -> float:
     if not math.isfinite(parsed) or parsed <= 0.0:
         raise ConfigError(f"{name} must be a finite positive number")
     return parsed
+
+
+def _parse_bool(value: Any, name: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("1", "true", "yes", "on"):
+            return True
+        if lowered in ("0", "false", "no", "off", ""):
+            return False
+    raise ConfigError(f"{name} must be a boolean")
 
 
 def _parse_non_empty_str(value: Any, name: str) -> str:
@@ -276,6 +289,7 @@ def _build_settings(
         require_port=False,
     )
     ha_token = _pick("homeassistant", "token", "HASS_TOKEN", "") or None
+    ha_only = _parse_bool(_pick("homeassistant", "only", "HASS_ONLY", "false"), "ha_only")
     hermes_base_url = _validate_uri(
         _pick("hermes", "base_url", "HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
         "hermes_base_url",
@@ -377,6 +391,7 @@ def _build_settings(
         reply_language=reply_language,
         ha_url=ha_url,
         ha_token=ha_token,
+        ha_only=ha_only,
         hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
@@ -425,6 +440,7 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
         },
         "homeassistant": {
             "url": defaults.ha_url or "",
+            "only": defaults.ha_only,
         },
         "tts": {
             "uri": defaults.tts_uri,
@@ -482,6 +498,7 @@ def serialize_settings_toml(settings: Settings) -> str:
         "",
         "[homeassistant]",
         f"url = {json.dumps(settings.ha_url or '', ensure_ascii=False)}",
+        f"only = {json.dumps(settings.ha_only)}",
         "",
         "[tts]",
         f"uri = {json.dumps(settings.tts_uri, ensure_ascii=False)}",

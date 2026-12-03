@@ -295,3 +295,19 @@ async def test_pipeline_voice_prompt_follows_configured_language() -> None:
     assert seen == [build_voice_style_prompt("en")]
     assert "Αγγλικά" in seen[0]
     assert "Ελληνικά" not in seen[0]
+
+
+async def test_pipeline_ha_only_skips_chat_when_fastpath_misses() -> None:
+    class NeverFastpath:
+        async def handle(self, text: str) -> str | None:
+            return None
+
+    class FailingChat:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
+            raise AssertionError("chat must not be called in HA-only mode")
+
+    pipeline = ConversationPipeline(
+        FakeSTT("q"), FailingChat(), FakeTTS(), fastpath=NeverFastpath(), ha_only=True
+    )
+    result = await pipeline.respond(_sample_pcm())
+    assert result is not None and result.audio

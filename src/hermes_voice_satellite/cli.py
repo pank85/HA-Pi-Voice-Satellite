@@ -124,7 +124,7 @@ async def run_service(
             else None
         )
         pipeline = ConversationPipeline(
-            stt, chat, tts, language=settings.reply_language, fastpath=fastpath
+            stt, chat, tts, language=settings.reply_language, fastpath=fastpath, ha_only=settings.ha_only
         )
         service = (
             service_factory(settings, pipeline)
