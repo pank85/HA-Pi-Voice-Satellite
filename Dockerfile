@@ -10,6 +10,7 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 COPY satellite.example.toml /app/satellite.example.toml
 COPY deploy/satellite-entrypoint.py /app/satellite-entrypoint.py
+COPY deploy/container-entrypoint.py /app/container-entrypoint.py
 
 RUN pip install --no-cache-dir . \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
@@ -20,4 +21,4 @@ USER appuser
 
 EXPOSE 8080
 
-ENTRYPOINT ["hermes-voice-satellite"]
+ENTRYPOINT ["python", "/app/container-entrypoint.py"]
