@@ -39,9 +39,9 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        hermes-voice-satellite-ui --host 0.0.0.0 --port 8080 --config /config/satellite.toml --env-file /config/.env --piper-voices-dir /piper-data &
+        hermes-voice-satellite-ui --host 0.0.0.0 --port 8080 --config /config/satellite.toml --env-file /config/.env --piper-voices-dir /piper-data --log-file /config/satellite.log --status-file /config/status.json &
         piper-http &
-        exec python /app/satellite-entrypoint.py
+        exec python /app/satellite-entrypoint.py >> /config/satellite.log 2>&1
     ports:
       - "127.0.0.1:${UI_PORT:-8080}:8080"
       - "127.0.0.1:${PIPER_HTTP_PORT:-8093}:8093"
