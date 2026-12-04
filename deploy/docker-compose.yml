@@ -33,13 +33,18 @@ services:
     environment:
       PIPER_PREVIEW_URI: tcp://host.docker.internal:10200
       PIPER_URI: tcp://host.docker.internal:10200
+      CONFIG_PATH: /config/satellite.toml
+      ENV_FILE: /config/.env
+      LOG_FILE: /config/satellite.log
+      STATUS_FILE: /config/status.json
+      PIPER_VOICES_DIR: /piper-data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        hermes-voice-satellite-ui --host 0.0.0.0 --port 8080 --config /config/satellite.toml --env-file /config/.env --piper-voices-dir /piper-data --log-file /config/satellite.log --status-file /config/status.json &
+        hermes-voice-satellite-ui --host 0.0.0.0 --port 8080 &
         piper-http &
         exec python /app/satellite-entrypoint.py >> /config/satellite.log 2>&1
     ports:
