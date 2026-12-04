@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from aioesphomeapi import ButtonInfo, NumberInfo, SelectInfo, SwitchInfo, SwitchState
+from aioesphomeapi import ButtonInfo, NumberInfo, SelectInfo, SelectState, SwitchInfo, SwitchState
 
 from hermes_voice_satellite import device_control
 
@@ -82,6 +82,33 @@ async def test_rejects_unsafe_or_invalid_commands(client, settings, key, action,
         await device_control.set_device_control(settings, key, action, value)
     assert not client.commands
     assert client.disconnected
+
+
+@pytest.mark.asyncio
+async def test_wake_word_select_discovery_and_state(client, settings):
+    client.entities.append(SelectInfo(key=7, name="Wake word", object_id="wake_word", options=["Okay Nabu", "Hey Jarvis", "Hey Mycroft"]))
+    client.subscribe_states = lambda callback: callback(SelectState(key=7, state="Hey Jarvis"))
+    controls = await device_control.list_device_controls(settings)
+    select = next(control for control in controls if control.key == 7)
+    assert select.kind == "select"
+    assert select.options == ["Okay Nabu", "Hey Jarvis", "Hey Mycroft"]
+    assert select.value == "Hey Jarvis"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["Okay Nabu", "Hey Jarvis", "Hey Mycroft"])
+async def test_wake_word_select_commands(client, settings, value):
+    client.entities.append(SelectInfo(key=7, name="Wake word", object_id="wake_word", options=["Okay Nabu", "Hey Jarvis", "Hey Mycroft"]))
+    await device_control.set_device_control(settings, 7, "select", value)
+    assert client.commands == [("select", (7, value), {"device_id": 0})]
+
+
+@pytest.mark.asyncio
+async def test_wake_word_select_rejects_unadvertised_option(client, settings):
+    client.entities.append(SelectInfo(key=7, name="Wake word", object_id="wake_word", options=["Okay Nabu", "Hey Jarvis", "Hey Mycroft"]))
+    with pytest.raises(device_control.DeviceControlError):
+        await device_control.set_device_control(settings, 7, "select", "hey jarvis")
+    assert not client.commands
 
 
 @pytest.mark.asyncio

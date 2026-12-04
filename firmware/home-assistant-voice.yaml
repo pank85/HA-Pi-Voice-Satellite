@@ -1508,6 +1508,25 @@ script:
           }
           id(is_timer_active) = output;
 
+  - id: apply_wake_word_selection
+    then:
+      - micro_wake_word.disable_model: okay_nabu
+      - micro_wake_word.disable_model: hey_jarvis
+      - micro_wake_word.disable_model: hey_mycroft
+      - if:
+          condition:
+            lambda: return id(wake_word).current_option() == "Hey Jarvis";
+          then:
+            - micro_wake_word.enable_model: hey_jarvis
+          else:
+            - if:
+                condition:
+                  lambda: return id(wake_word).current_option() == "Hey Mycroft";
+                then:
+                  - micro_wake_word.enable_model: hey_mycroft
+                else:
+                  - micro_wake_word.enable_model: okay_nabu
+
   # Lower cutoffs when Home Assistant verifies the wake word, except while a timer rings
   - id: apply_wake_word_sensitivity
     then:
@@ -1523,12 +1542,20 @@ script:
               cutoff = 77;                                // 0.30
             }
             id(okay_nabu).set_probability_cutoff(cutoff);
+            id(hey_jarvis).set_probability_cutoff(cutoff);
+            id(hey_mycroft).set_probability_cutoff(cutoff);
           } else if (sensitivity == "Slightly sensitive") {
             id(okay_nabu).set_probability_cutoff(217);    // 0.85 -> 0.000 FAPH on DipCo (Manifest's default)
+            id(hey_jarvis).set_probability_cutoff(247);
+            id(hey_mycroft).set_probability_cutoff(253);
           } else if (sensitivity == "Moderately sensitive") {
             id(okay_nabu).set_probability_cutoff(176);    // 0.69 -> 0.376 FAPH on DipCo
+            id(hey_jarvis).set_probability_cutoff(235);
+            id(hey_mycroft).set_probability_cutoff(242);
           } else if (sensitivity == "Very sensitive") {
             id(okay_nabu).set_probability_cutoff(143);    // 0.56 -> 0.751 FAPH on DipCo
+            id(hey_jarvis).set_probability_cutoff(212);
+            id(hey_mycroft).set_probability_cutoff(237);
           }
 
   # Script used activate the stop word if the TTS step is long.
@@ -1771,6 +1798,10 @@ micro_wake_word:
   models:
     - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
       id: okay_nabu
+    - model: hey_jarvis
+      id: hey_jarvis
+    - model: hey_mycroft
+      id: hey_mycroft
     - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
       id: stop
       internal: true
@@ -1828,6 +1859,20 @@ micro_wake_word:
 
 select:
   - platform: template
+    name: "Wake word"
+    id: wake_word
+    optimistic: true
+    initial_option: Okay Nabu
+    restore_value: true
+    entity_category: config
+    options:
+      - Okay Nabu
+      - Hey Jarvis
+      - Hey Mycroft
+    on_value:
+      - script.execute: apply_wake_word_selection
+
+  - platform: template
     name: "Wake word sensitivity"
     id: wake_word_sensitivity
     optimistic: true
@@ -1857,6 +1902,7 @@ voice_assistant:
   volume_multiplier: 1
   on_client_connected:
     - lambda: id(init_in_progress) = false;
+    - script.execute: apply_wake_word_selection
     - script.execute: apply_wake_word_sensitivity
     - micro_wake_word.start:
     - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
