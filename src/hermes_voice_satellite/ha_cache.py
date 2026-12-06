@@ -3,12 +3,13 @@
 Matching a spoken device name needs the HA entity list on every turn. Caching
 entity_id, friendly name, domain and Assist aliases in a JSON file next to
 satellite.toml lets the satellite process and the web UI share the same data:
-the satellite refreshes it lazily at most once per TTL (one hour) and the UI
-can force a refresh with a button.
+the satellite refreshes it in the background at most once per TTL (one hour)
+and the UI can force a refresh with a button.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -102,6 +103,7 @@ class HAEntityCache:
         self._registry_aliases = registry_aliases
         self._clock = clock
         self._memo: tuple[int, int, list[HAEntity], float] | None = None
+        self._refresh_task: asyncio.Task[None] | None = None
 
     def status(self) -> HACacheStatus:
         payload = self._read()
@@ -157,18 +159,39 @@ class HAEntityCache:
         return updated_at
 
     async def entities(self, *, max_age: float | None = None) -> list[HAEntity]:
-        """Return cached entities, refreshing when older than the TTL (one hour)."""
+        """Return entities immediately; refresh a stale cache in the background.
+
+        A turn must never wait for Home Assistant: when the cache is older than
+        the TTL it is still served and a refresh runs after the answer. Only a
+        completely empty cache is fetched synchronously (cold start).
+        """
         cached = self._read()
         limit = self._ttl if max_age is None else max_age
-        if cached is not None and self._clock() - cached[1] < limit:
+        if cached is not None:
+            if self._clock() - cached[1] >= limit:
+                self._refresh_in_background()
             return cached[0]
+        return await self.refresh()
+
+    def _refresh_in_background(self) -> None:
+        if self._refresh_task is not None and not self._refresh_task.done():
+            return
+        task = asyncio.create_task(self._refresh_quietly())
+        self._refresh_task = task
+        task.add_done_callback(self._on_refresh_done)
+
+    def _on_refresh_done(self, task: asyncio.Task[None]) -> None:
+        if self._refresh_task is task:
+            self._refresh_task = None
+        if not task.cancelled():
+            # Retrieve the exception so a failed background refresh stays silent.
+            task.exception()
+
+    async def _refresh_quietly(self) -> None:
         try:
-            return await self.refresh()
+            await self.refresh()
         except (ServiceError, OSError, TimeoutError):
-            if cached is not None:
-                # Stale data still answers better than no data.
-                return cached[0]
-            raise
+            pass
 
     async def refresh(self) -> list[HAEntity]:
         """Fetch entities from HA now and rewrite the cache file."""

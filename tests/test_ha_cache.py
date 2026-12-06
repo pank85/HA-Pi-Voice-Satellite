@@ -82,7 +82,7 @@ async def test_fresh_cache_does_not_call_ha(tmp_path: Path) -> None:
     assert entities[0].aliases == ("βοηθός",)
 
 
-async def test_stale_cache_is_refreshed(tmp_path: Path) -> None:
+async def test_stale_cache_serves_old_data_and_refreshes_in_background(tmp_path: Path) -> None:
     path = tmp_path / "ha_entities.json"
     _seed(path, updated_at=100.0)
     requests: list[httpx.Request] = []
@@ -92,7 +92,16 @@ async def test_stale_cache_is_refreshed(tmp_path: Path) -> None:
         )
         entities = await cache.entities()
 
-    assert [entity.entity_id for entity in entities] == ["light.spot"]
+        # The turn is answered from the old cache without touching Home Assistant.
+        assert [entity.entity_id for entity in entities] == ["light.a"]
+        assert requests == []
+        task = cache._refresh_task
+        assert task is not None
+        # A second read while the refresh runs does not start another one.
+        await cache.entities()
+        assert cache._refresh_task is task
+        await task
+
     assert len(requests) == 1
     assert read_cache_status(path).updated_at == 100.0 + 3601
 
@@ -106,8 +115,12 @@ async def test_refresh_failure_serves_stale_cache(tmp_path: Path) -> None:
             path, "http://ha.local:8123", "tok", http_client=client, clock=lambda: 100.0 + 3601
         )
         entities = await cache.entities()
+        assert [entity.entity_id for entity in entities] == ["light.a"]
+        task = cache._refresh_task
+        assert task is not None
+        await task  # a failed background refresh never raises into the turn
 
-    assert [entity.entity_id for entity in entities] == ["light.a"]
+    assert read_cache_status(path).updated_at == 100.0
 
 
 async def test_refresh_failure_without_cache_raises(tmp_path: Path) -> None:

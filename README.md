@@ -87,9 +87,10 @@ Entity matching compares the spoken target against each entity's friendly
 name, entity id and Assist aliases (read from the HA entity registry over the
 WebSocket API; if that is unavailable, matching falls back to names only).
 The entity list is cached in `ha_entities.json` next to `satellite.toml`
-(entity id, friendly name, domain, aliases), refreshed at most once an hour on
-the next turn and on demand with the Settings button, so matching does not wait
-on Home Assistant per turn. A failed refresh keeps serving the stale cache.
+(entity id, friendly name, domain, aliases), refreshed in the background after
+an hour (a turn always answers from the old cache and never waits for Home
+Assistant) and on demand with the Settings button. A failed refresh keeps
+serving the stale cache.
 The spoken keyword sets (`on_words`, `off_words`, `open_words`, `close_words`,
 `generic_words` in `[homeassistant]`, editable on the Settings page) replace
 the built-in Greek/English defaults when set.
