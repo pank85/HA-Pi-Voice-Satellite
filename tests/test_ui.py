@@ -848,6 +848,34 @@ async def test_refresh_ha_entities_button_updates_cache(tmp_path: Path, monkeypa
     assert (tmp_path / "ha_entities.json").is_file()
 
 
+async def test_https_origin_behind_tls_terminating_proxy_is_same_site(tmp_path: Path) -> None:
+    """NPM terminates TLS, so the app sees http while the browser sends an https Origin."""
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://hvs.example", follow_redirects=False
+    ) as client:
+        for path in ("/ha/refresh", "/settings/general"):
+            response = await client.post(
+                path,
+                data={},
+                headers={"origin": "https://hvs.example", "sec-fetch-site": "same-origin"},
+            )
+            assert response.status_code != 403, path
+
+
+async def test_cross_site_posts_are_still_rejected(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://hvs.example", follow_redirects=False
+    ) as client:
+        for headers in (
+            {"origin": "https://evil.example"},
+            {"sec-fetch-site": "cross-site"},
+        ):
+            response = await client.post("/ha/refresh", data={}, headers=headers)
+            assert response.status_code == 403
+
+
 async def test_refresh_ha_entities_without_token_reports_missing(tmp_path: Path) -> None:
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(

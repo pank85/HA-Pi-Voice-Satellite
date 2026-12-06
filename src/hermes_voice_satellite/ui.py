@@ -395,10 +395,16 @@ def create_app(
 
     def _cross_origin(request: Request) -> bool:
         origin = request.headers.get("origin")
-        return request.headers.get("sec-fetch-site") == "cross-site" or bool(
-            origin and (urlsplit(origin).scheme, urlsplit(origin).netloc)
-            != (request.url.scheme, request.url.netloc)
-        )
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return True
+        if not origin:
+            return False
+        # Compare hosts only: behind a TLS-terminating proxy (NPM) the app sees
+        # http while the browser's Origin is https, which is still same-site.
+        # The Origin header is browser-set, so a foreign host cannot be spoofed.
+        origin_host = urlsplit(origin).netloc
+        request_host = request.headers.get("host") or request.url.netloc
+        return origin_host != request_host
 
     @app.middleware("http")
     async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
