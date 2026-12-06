@@ -248,7 +248,9 @@ async def fetch_entity_aliases(url: str, token: str, *, timeout: float = 5.0) ->
     aliases: dict[str, tuple[str, ...]] = {}
     try:
         async with asyncio.timeout(timeout):
-            async with websockets.connect(f"{ws_url}/api/websocket", open_timeout=timeout) as socket:
+            async with websockets.connect(
+                f"{ws_url}/api/websocket", open_timeout=timeout, max_size=None
+            ) as socket:
                 hello = json.loads(await socket.recv())
                 if not isinstance(hello, dict) or hello.get("type") != "auth_required":
                     return {}

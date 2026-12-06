@@ -296,9 +296,17 @@ async def test_fetch_entity_aliases_parses_registry(monkeypatch):
             ),
         ]
     )
-    monkeypatch.setattr("hermes_voice_satellite.ha_fastpath.websockets.connect", lambda *a, **k: socket)
+    connect_kwargs: dict[str, object] = {}
+
+    def fake_connect(*args: object, **kwargs: object) -> _FakeSocket:
+        connect_kwargs.update(kwargs)
+        return socket
+
+    monkeypatch.setattr("hermes_voice_satellite.ha_fastpath.websockets.connect", fake_connect)
     aliases = await fetch_entity_aliases("http://ha.local:8123/", "tok")
     assert aliases == {"light.a": ("σποτ",)}
+    # The registry payload can exceed the websockets 1 MiB default.
+    assert connect_kwargs.get("max_size") is None
     assert json.loads(socket.sent[0]) == {"type": "auth", "access_token": "tok"}
     assert json.loads(socket.sent[1]) == {"id": 1, "type": "config/entity_registry/list"}
 
