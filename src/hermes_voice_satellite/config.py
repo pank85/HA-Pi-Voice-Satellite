@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .keywords import CLOSE_WORDS, GENERIC_WORDS, OFF_WORDS, ON_WORDS, OPEN_WORDS
+
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN")
@@ -24,9 +26,9 @@ _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$"
 _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
     "stt": frozenset({"uri", "model", "language"}),
-    "hermes": frozenset({"base_url", "model", "session_id", "reply_language"}),
+    "hermes": frozenset({"base_url", "model", "session_id", "reply_language", "system_prompt"}),
     "tts": frozenset({"uri", "voice", "model", "length_scale"}),
-    "homeassistant": frozenset({"url", "only"}),
+    "homeassistant": frozenset({"url", "only", "on_words", "off_words", "open_words", "close_words", "generic_words"}),
     "service": frozenset(
         {
             "request_timeout",
@@ -70,9 +72,15 @@ class Settings:
     hermes_model: str = "hermes-agent"
     hermes_session_id: str | None = None
     reply_language: str = "el"
+    hermes_system_prompt: str | None = None
     ha_url: str | None = None
     ha_token: str | None = field(default=None, repr=False)
     ha_only: bool = False
+    ha_on_words: tuple[str, ...] | None = None
+    ha_off_words: tuple[str, ...] | None = None
+    ha_open_words: tuple[str, ...] | None = None
+    ha_close_words: tuple[str, ...] | None = None
+    ha_generic_words: tuple[str, ...] | None = None
     tts_uri: str = "tcp://127.0.0.1:10200"
     tts_voice: str = "el_GR-rapunzelina-medium"
     tts_model: str = "tts-1"
@@ -153,6 +161,42 @@ def _parse_non_empty_str(value: Any, name: str) -> str:
     if not stripped:
         raise ConfigError(f"{name} must not be empty")
     return stripped
+
+
+MAX_SYSTEM_PROMPT_CHARS = 4000
+
+
+def _parse_word_list(value: Any, name: str) -> tuple[str, ...] | None:
+    """Parse spoken keywords from a TOML array or a comma-separated UI string."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        items: list[Any] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise ConfigError(f"{name} must be a list of strings")
+    cleaned: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise ConfigError(f"{name} must contain only strings")
+        word = item.strip()
+        if word:
+            cleaned.append(word)
+    return tuple(cleaned)
+
+
+def _parse_system_prompt(value: Any, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"{name} must be a string")
+    prompt = value.strip()
+    if not prompt:
+        return None
+    if len(prompt) > MAX_SYSTEM_PROMPT_CHARS:
+        raise ConfigError(f"{name} must be at most {MAX_SYSTEM_PROMPT_CHARS} characters")
+    return prompt
 
 
 def _validate_uri(value: Any, name: str, *, allowed_schemes: frozenset[str], require_port: bool) -> str:
@@ -296,6 +340,15 @@ def _build_settings(
     ha_token = env.get("HASS_TOKEN", "").strip() or None
     if require_api_key and ha_only and not ha_token:
         raise ConfigError("HASS_TOKEN environment variable is required in Home Assistant-only mode")
+    ha_on_words = _parse_word_list(_pick("homeassistant", "on_words", "HASS_ON_WORDS", None), "homeassistant.on_words")
+    ha_off_words = _parse_word_list(_pick("homeassistant", "off_words", "HASS_OFF_WORDS", None), "homeassistant.off_words")
+    ha_open_words = _parse_word_list(_pick("homeassistant", "open_words", "HASS_OPEN_WORDS", None), "homeassistant.open_words")
+    ha_close_words = _parse_word_list(_pick("homeassistant", "close_words", "HASS_CLOSE_WORDS", None), "homeassistant.close_words")
+    ha_generic_words = _parse_word_list(_pick("homeassistant", "generic_words", "HASS_GENERIC_WORDS", None), "homeassistant.generic_words")
+    hermes_system_prompt = _parse_system_prompt(
+        _pick("hermes", "system_prompt", "HERMES_SYSTEM_PROMPT", None),
+        "hermes_system_prompt",
+    )
     hermes_base_url = _validate_uri(
         _pick("hermes", "base_url", "HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
         "hermes_base_url",
@@ -395,9 +448,15 @@ def _build_settings(
         hermes_model=hermes_model,
         hermes_session_id=hermes_session_id,
         reply_language=reply_language,
+        hermes_system_prompt=hermes_system_prompt,
         ha_url=ha_url,
         ha_token=ha_token,
         ha_only=ha_only,
+        ha_on_words=ha_on_words,
+        ha_off_words=ha_off_words,
+        ha_open_words=ha_open_words,
+        ha_close_words=ha_close_words,
+        ha_generic_words=ha_generic_words,
         hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
@@ -445,10 +504,16 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
             "model": defaults.hermes_model,
             "session_id": defaults.hermes_session_id or "",
             "reply_language": defaults.reply_language,
+            "system_prompt": "",
         },
         "homeassistant": {
             "url": defaults.ha_url or "http://127.0.0.1:8123",
             "only": defaults.ha_only,
+            "on_words": list(ON_WORDS),
+            "off_words": list(OFF_WORDS),
+            "open_words": list(OPEN_WORDS),
+            "close_words": list(CLOSE_WORDS),
+            "generic_words": sorted(GENERIC_WORDS),
         },
         "tts": {
             "uri": defaults.tts_uri,
@@ -503,10 +568,22 @@ def serialize_settings_toml(settings: Settings) -> str:
         f"model = {json.dumps(settings.hermes_model, ensure_ascii=False)}",
         f"session_id = {json.dumps(settings.hermes_session_id or '', ensure_ascii=False)}",
         f"reply_language = {json.dumps(settings.reply_language, ensure_ascii=False)}",
+        f"system_prompt = {json.dumps(settings.hermes_system_prompt or '', ensure_ascii=False)}",
         "",
         "[homeassistant]",
         f"url = {json.dumps(settings.ha_url or '', ensure_ascii=False)}",
         f"only = {json.dumps(settings.ha_only)}",
+        *[
+            f"{key} = {json.dumps(list(value), ensure_ascii=False)}"
+            for key, value in (
+                ("on_words", settings.ha_on_words),
+                ("off_words", settings.ha_off_words),
+                ("open_words", settings.ha_open_words),
+                ("close_words", settings.ha_close_words),
+                ("generic_words", settings.ha_generic_words),
+            )
+            if value is not None
+        ],
         "",
         "[tts]",
         f"uri = {json.dumps(settings.tts_uri, ensure_ascii=False)}",

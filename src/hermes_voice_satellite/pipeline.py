@@ -55,10 +55,17 @@ def build_ack_text(language: str = "el") -> str:
     return _ACK_TEXT.get((language or "el").strip().lower(), _ACK_TEXT["en"])
 
 
-def build_voice_style_prompt(language: str = "el") -> str:
-    """System instruction for turns whose answer is spoken by the satellite."""
+def build_voice_style_prompt(language: str = "el", template: str | None = None) -> str:
+    """System instruction for turns whose answer is spoken by the satellite.
+
+    A configured ``template`` replaces the built-in prompt; ``{language}`` and
+    ``{language_code}`` are filled with the spoken language name and ISO code.
+    """
     code = (language or "el").strip().lower()
     name = _SPOKEN_LANGUAGE_NAMES.get(code, code)
+    custom = (template or "").strip()
+    if custom:
+        return custom.replace("{language}", name).replace("{language_code}", code)
     return (
         "Η απάντησή σου θα ακουστεί από ηχείο ως ομιλία (TTS). "
         f"Γράψε ΜΟΝΟ στα {name}. "
@@ -121,6 +128,7 @@ class ConversationPipeline:
         language: str = "el",
         fastpath: object | None = None,
         ha_only: bool = False,
+        system_prompt: str | None = None,
     ) -> None:
         self._stt = stt
         self._chat = chat
@@ -128,7 +136,7 @@ class ConversationPipeline:
         self._fastpath = fastpath
         self._ha_only = ha_only
         self._ack_text = build_ack_text(language)
-        self._voice_prompt = build_voice_style_prompt(language)
+        self._voice_prompt = build_voice_style_prompt(language, system_prompt)
 
     async def respond(
         self,

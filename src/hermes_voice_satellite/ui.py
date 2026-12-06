@@ -37,6 +37,8 @@ from .config import (
     write_settings_toml,
 )
 from .device_control import list_device_controls, set_device_control
+from .ha_cache import HAEntityCache, cache_path_for_config, read_cache_status
+from .ha_fastpath import fetch_entity_aliases
 from .services import HermesChat, ServiceError, WyomingTTS, _encode_wav
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 
@@ -401,7 +403,7 @@ def create_app(
     @app.middleware("http")
     async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
         if request.method == "POST" and request.url.path in {
-            "/settings", "/settings/device", "/settings/voice", "/settings/general"
+            "/settings", "/settings/device", "/settings/voice", "/settings/general", "/ha/refresh"
         } and _cross_origin(request):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
         return await call_next(request)
@@ -413,6 +415,8 @@ def create_app(
         saved: bool = False,
         error: str | None = None,
         status_code: int = 200,
+        ha_status: str | None = None,
+        ha_status_error: bool = False,
     ) -> Response:
         # Submitted form values are strings; Jinja treats even "false" as true.
         view_values = {section: dict(items) for section, items in values.items()}
@@ -423,6 +427,14 @@ def create_app(
                 view_values["homeassistant"]["only"] = True
             elif normalized in ("0", "false", "no", "off", ""):
                 view_values["homeassistant"]["only"] = False
+        # Keyword lists are edited as one comma-separated field per keyword set.
+        for key in ("on_words", "off_words", "open_words", "close_words", "generic_words"):
+            raw = view_values["homeassistant"].get(key)
+            if isinstance(raw, (list, tuple)):
+                view_values["homeassistant"][key] = ", ".join(str(item) for item in raw)
+            elif raw is None:
+                view_values["homeassistant"][key] = ""
+        cache_status = read_cache_status(cache_path_for_config(config_file))
         context = {
             "active_page": "settings",
             "values": view_values,
@@ -433,6 +445,16 @@ def create_app(
             "env_path": str(env_file),
             "saved": saved,
             "error": error,
+            "ha_status": ha_status,
+            "ha_status_error": ha_status_error,
+            "ha_cache": {
+                "count": cache_status.count,
+                "updated": (
+                    datetime.fromtimestamp(cache_status.updated_at).strftime("%Y-%m-%d %H:%M")
+                    if cache_status.updated_at is not None
+                    else ""
+                ),
+            },
         }
         return templates.TemplateResponse(
             request,
@@ -447,9 +469,43 @@ def create_app(
         return JSONResponse({"status": "ok"}, headers=_NO_STORE_HEADERS)
 
     @app.get("/", response_class=HTMLResponse)
-    async def settings_page(request: Request, saved: bool = False) -> Response:
+    async def settings_page(request: Request, saved: bool = False, ha: str = "") -> Response:
         values, error = _load_values_for_view(config_file)
-        return _render_settings(request, values=values, saved=saved, error=error)
+        ha_status = {
+            "refreshed": "Home Assistant entities refreshed.",
+            "failed": "Home Assistant refresh failed. Check the HA URL and token.",
+            "missing": "Set the Home Assistant URL and token before refreshing.",
+        }.get(ha)
+        return _render_settings(
+            request,
+            values=values,
+            saved=saved,
+            error=error,
+            ha_status=ha_status,
+            ha_status_error=ha in ("failed", "missing"),
+        )
+
+    @app.post("/ha/refresh")
+    async def ha_refresh() -> Response:
+        values, _ = _load_values_for_view(config_file)
+        secrets = read_env_values(env_file)
+        ha_url = os.environ.get("HASS_URL") or str(values["homeassistant"]["url"] or "")
+        ha_token = secrets.get("HASS_TOKEN") or os.environ.get("HASS_TOKEN", "")
+        if not ha_url or not ha_token:
+            return RedirectResponse(url="/?ha=missing", status_code=303, headers=_NO_STORE_HEADERS)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+            cache = HAEntityCache(
+                cache_path_for_config(config_file),
+                ha_url,
+                ha_token,
+                http_client=client,
+                registry_aliases=lambda: fetch_entity_aliases(ha_url, ha_token),
+            )
+            try:
+                await cache.refresh()
+            except (ServiceError, OSError):
+                return RedirectResponse(url="/?ha=failed", status_code=303, headers=_NO_STORE_HEADERS)
+        return RedirectResponse(url="/?ha=refreshed", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.post("/settings")
     async def save_settings(
@@ -468,6 +524,12 @@ def create_app(
         hermes_session_id: str | None = Form(None),
         ha_url: str | None = Form(None),
         ha_only: str | None = Form(None),
+        ha_on_words: str | None = Form(None),
+        ha_off_words: str | None = Form(None),
+        ha_open_words: str | None = Form(None),
+        ha_close_words: str | None = Form(None),
+        ha_generic_words: str | None = Form(None),
+        system_prompt: str | None = Form(None),
         ha_token: str = Form(""),
         reply_language: str = Form(""),
         output_sample_rate: str = Form(""),
@@ -496,6 +558,7 @@ def create_app(
                 "model": hermes_model,
                 "session_id": hermes_session_id if hermes_session_id is not None else base_values["hermes"].get("session_id", ""),
                 "reply_language": reply_language or base_values["hermes"].get("reply_language", "el"),
+                "system_prompt": system_prompt if system_prompt is not None else base_values["hermes"].get("system_prompt", ""),
             },
             "tts": {
                 "uri": tts_uri,
@@ -506,6 +569,11 @@ def create_app(
             "homeassistant": {
                 "url": ha_url if ha_url is not None else base_values["homeassistant"]["url"],
                 "only": ha_only if ha_only is not None else base_values["homeassistant"]["only"],
+                "on_words": ha_on_words if ha_on_words is not None else base_values["homeassistant"].get("on_words"),
+                "off_words": ha_off_words if ha_off_words is not None else base_values["homeassistant"].get("off_words"),
+                "open_words": ha_open_words if ha_open_words is not None else base_values["homeassistant"].get("open_words"),
+                "close_words": ha_close_words if ha_close_words is not None else base_values["homeassistant"].get("close_words"),
+                "generic_words": ha_generic_words if ha_generic_words is not None else base_values["homeassistant"].get("generic_words"),
             },
             "service": {
                 **base_values["service"],
@@ -644,6 +712,12 @@ def create_app(
             "general": {"hermes_base_url": ("hermes", "base_url"), "hermes_model": ("hermes", "model"),
                         "hermes_session_id": ("hermes", "session_id"), "ha_only": ("homeassistant", "only"),
                         "reply_language": ("hermes", "reply_language"),
+                        "system_prompt": ("hermes", "system_prompt"),
+                        "on_words": ("homeassistant", "on_words"),
+                        "off_words": ("homeassistant", "off_words"),
+                        "open_words": ("homeassistant", "open_words"),
+                        "close_words": ("homeassistant", "close_words"),
+                        "generic_words": ("homeassistant", "generic_words"),
                         "output_sample_rate": ("service", "output_sample_rate"),
                         "silence_seconds": ("service", "silence_seconds"),
                         "speech_threshold": ("service", "speech_threshold"), "log_level": ("service", "log_level")},

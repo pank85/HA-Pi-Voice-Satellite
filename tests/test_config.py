@@ -381,6 +381,48 @@ def test_ha_only_requires_token_without_requiring_hermes_key() -> None:
     assert settings.hermes_api_key == ""
 
 
+def test_ha_keywords_and_system_prompt_round_trip(tmp_path: Path) -> None:
+    from hermes_voice_satellite.config import write_settings_toml
+
+    cfg = tmp_path / "ha.toml"
+    write_settings_toml(
+        cfg,
+        {
+            "satellite": {"host": "192.0.2.1"},
+            "hermes": {"system_prompt": "Μίλα στα {language}."},
+            "homeassistant": {"on_words": ["άναψε", "turn on"], "generic_words": "φως, lamp"},
+        },
+    )
+    settings = load_settings(config_path=str(cfg), environ={"API_SERVER_KEY": "k"})
+    assert settings.ha_on_words == ("άναψε", "turn on")
+    assert settings.ha_generic_words == ("φως", "lamp")
+    assert settings.ha_off_words is None
+    assert settings.hermes_system_prompt == "Μίλα στα {language}."
+
+
+def test_ha_keywords_and_prompt_default_to_unset() -> None:
+    settings = load_settings(environ=_base_env())
+    assert settings.ha_on_words is None
+    assert settings.ha_generic_words is None
+    assert settings.hermes_system_prompt is None
+
+
+@pytest.mark.parametrize("value", [5, ["ok", 3], {"a": 1}])
+def test_invalid_keyword_list_rejected(tmp_path: Path, value: object) -> None:
+    from hermes_voice_satellite.config import write_settings_toml
+
+    cfg = tmp_path / "bad.toml"
+    with pytest.raises(ConfigError):
+        write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}, "homeassistant": {"on_words": value}})
+    assert not cfg.exists()
+
+
+def test_overlong_system_prompt_rejected() -> None:
+    with pytest.raises(ConfigError):
+        load_settings(environ={**_base_env(), "HERMES_SYSTEM_PROMPT": "x" * 4001})
+    assert load_settings(environ={**_base_env(), "HERMES_SYSTEM_PROMPT": "  "}).hermes_system_prompt is None
+
+
 def test_env_reader_round_trips_escaped_secrets(tmp_path: Path) -> None:
     from hermes_voice_satellite.config import read_env_values, write_env_secrets
 

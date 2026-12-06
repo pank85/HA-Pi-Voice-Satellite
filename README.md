@@ -83,6 +83,23 @@ It is limited to the supported simple HA commands and entity matching; it is
 not a general Home Assistant conversation agent. Audio and STT/TTS still use
 the configured satellite and speech providers.
 
+Entity matching compares the spoken target against each entity's friendly
+name, entity id and Assist aliases (read from the HA entity registry over the
+WebSocket API; if that is unavailable, matching falls back to names only).
+The entity list is cached in `ha_entities.json` next to `satellite.toml`
+(entity id, friendly name, domain, aliases), refreshed at most once an hour on
+the next turn and on demand with the Settings button, so matching does not wait
+on Home Assistant per turn. A failed refresh keeps serving the stale cache.
+The spoken keyword sets (`on_words`, `off_words`, `open_words`, `close_words`,
+`generic_words` in `[homeassistant]`, editable on the Settings page) replace
+the built-in Greek/English defaults when set.
+
+The voice system prompt is configurable as `[hermes] system_prompt`
+(`HERMES_SYSTEM_PROMPT`), also on the Settings page. It is prepended to every
+transcribed voice request and may contain `{language}` (spoken language name)
+and `{language_code}` (ISO code). Empty means the built-in speakable-answer
+prompt.
+
 `tcp://` STT and TTS URIs select Wyoming services, normally Whisper and Piper;
 HTTP(S) URIs select OpenAI-compatible/LiteLLM speech endpoints. Supply their
 own keys as needed. Changing provider requires a reachable compatible service;

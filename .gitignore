@@ -9,4 +9,5 @@ firmware/.venv/
 firmware/secrets.yaml
 firmware/.esphome/
 satellite.toml
+ha_entities.json
 .claude/

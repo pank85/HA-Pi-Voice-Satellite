@@ -777,3 +777,104 @@ async def test_scoped_ha_only_requires_token_or_process_environment(tmp_path: Pa
         response = await client.post("/settings/general", data={"ha_only": "true"})
         assert response.status_code == 303
         assert "process-token" not in (await client.get("/api/settings")).text
+
+
+async def test_settings_page_renders_ha_keywords_and_prompt_fields(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        page = await client.get("/")
+    assert page.status_code == 200
+    for field_name in ("on_words", "off_words", "open_words", "close_words", "generic_words", "system_prompt"):
+        assert f'name="{field_name}"' in page.text
+    # Defaults are prefilled so the user edits the effective keyword sets.
+    assert "άναψε" in page.text
+    assert "φως" in page.text
+
+
+async def test_general_settings_save_keywords_and_prompt(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post(
+            "/settings/general",
+            data={
+                "on_words": "φώτισε, turn on",
+                "off_words": "",
+                "generic_words": "φως, lamp",
+                "system_prompt": "Μίλα στα {language} σε δύο προτάσεις.",
+            },
+        )
+        assert response.status_code == 303
+        page = await client.get("/")
+
+    settings = load_settings(str(cfg), environ={"API_SERVER_KEY": "k"})
+    assert settings.ha_on_words == ("φώτισε", "turn on")
+    assert settings.ha_off_words == ()
+    assert settings.ha_generic_words == ("φως", "lamp")
+    assert settings.hermes_system_prompt == "Μίλα στα {language} σε δύο προτάσεις."
+    assert "φώτισε, turn on" in page.text
+    assert "Μίλα στα {language} σε δύο προτάσεις." in page.text
+
+
+async def test_refresh_ha_entities_button_updates_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_voice_satellite import ha_cache
+    from hermes_voice_satellite.ha_fastpath import HAEntity
+
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}, "homeassistant": {"url": "http://ha.local:8123"}})
+    env.write_text("HASS_TOKEN=secret-token\n", encoding="utf-8")
+
+    async def fake_fetch(client: Any, url: str, token: str, registry_aliases: Any = None) -> list[HAEntity]:
+        assert token == "secret-token"
+        return [HAEntity("light.a", "Φως Α", "light", ("βοηθός",))]
+
+    monkeypatch.setattr(ha_cache, "fetch_entities", fake_fetch)
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/ha/refresh")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/?ha=refreshed"
+        page = await client.get("/?ha=refreshed")
+
+    assert "Home Assistant entities refreshed." in page.text
+    assert "1 entities cached" in page.text
+    assert (tmp_path / "ha_entities.json").is_file()
+
+
+async def test_refresh_ha_entities_without_token_reports_missing(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/ha/refresh")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?ha=missing"
+
+
+async def test_refresh_ha_entities_failure_reports_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_voice_satellite import ha_cache
+    from hermes_voice_satellite.services import ServiceError
+
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    env.write_text("HASS_TOKEN=secret-token\n", encoding="utf-8")
+
+    async def failing_fetch(*args: Any, **kwargs: Any) -> list[Any]:
+        raise ServiceError("ha down", stage="ha")
+
+    monkeypatch.setattr(ha_cache, "fetch_entities", failing_fetch)
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/ha/refresh")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?ha=failed"

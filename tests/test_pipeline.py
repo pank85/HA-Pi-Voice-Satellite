@@ -297,6 +297,25 @@ async def test_pipeline_voice_prompt_follows_configured_language() -> None:
     assert "Ελληνικά" not in seen[0]
 
 
+async def test_pipeline_custom_system_prompt_replaces_builtin_and_fills_language() -> None:
+    seen: list[str | None] = []
+
+    class RecordingChat:
+        async def complete(self, text: str, *, system: str | None = None) -> str:
+            seen.append(system)
+            return "Ok."
+
+    pipeline = ConversationPipeline(
+        FakeSTT("q"),
+        RecordingChat(),
+        FakeTTS(),
+        language="en",
+        system_prompt="Answer briefly in {language} ({language_code}).",
+    )
+    await pipeline.respond(_sample_pcm())
+    assert seen == ["Answer briefly in Αγγλικά (en)."]
+
+
 async def test_pipeline_ha_only_skips_chat_when_fastpath_misses() -> None:
     class NeverFastpath:
         async def handle(self, text: str) -> str | None:

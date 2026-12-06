@@ -14,6 +14,16 @@ language = "el"
 [hermes]
 base_url = "http://127.0.0.1:8642/v1"
 model = "hermes-agent"
+# system_prompt = "Απάντα σύντομα στα {language}."   # optional; empty = built-in voice prompt
+
+[homeassistant]
+# url = "http://127.0.0.1:8123"   # enables the direct HA fast path (needs HASS_TOKEN)
+# only = false                    # true = answer "Δεν το κατάλαβα." instead of calling Hermes
+# on_words = ["άναψε", "άνοιξε", "turn on"]
+# off_words = ["σβήσε", "κλείσε", "turn off"]
+# open_words = ["ανέβασε", "open cover"]
+# close_words = ["κατέβασε", "close cover"]
+# generic_words = ["φως", "lamp", "ρόλο", "cover"]
 
 [tts]
 uri = "tcp://127.0.0.1:10200"

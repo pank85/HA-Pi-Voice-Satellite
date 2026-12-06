@@ -8,6 +8,7 @@ import logging
 import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlsplit
 
@@ -15,7 +16,9 @@ import httpx
 
 from . import __version__
 from .config import ConfigError, Settings, load_settings
-from .ha_fastpath import HAFastPath
+from .ha_cache import HAEntityCache, cache_path_for_config
+from .ha_fastpath import HAFastPath, HAKeywords, fetch_entity_aliases
+from .keywords import CLOSE_WORDS, GENERIC_WORDS, OFF_WORDS, ON_WORDS, OPEN_WORDS
 from .pipeline import ConversationPipeline
 from .satellite import (
     LOGGER_NAME,
@@ -73,6 +76,19 @@ def _default_http_client(settings: Settings) -> httpx.AsyncClient:
     )
 
 
+def _ha_keywords(settings: Settings) -> HAKeywords:
+    """Build the fast-path keyword sets, falling back to the built-in defaults."""
+    return HAKeywords(
+        on_words=ON_WORDS if settings.ha_on_words is None else settings.ha_on_words,
+        off_words=OFF_WORDS if settings.ha_off_words is None else settings.ha_off_words,
+        open_words=OPEN_WORDS if settings.ha_open_words is None else settings.ha_open_words,
+        close_words=CLOSE_WORDS if settings.ha_close_words is None else settings.ha_close_words,
+        generic_words=(
+            GENERIC_WORDS if settings.ha_generic_words is None else frozenset(settings.ha_generic_words)
+        ),
+    )
+
+
 def _install_signal_handlers(
     loop: asyncio.AbstractEventLoop,
     stop_event: asyncio.Event,
@@ -105,6 +121,7 @@ async def run_service(
     http_client_factory: Callable[[Settings], httpx.AsyncClient] | None = None,
     service_factory: Callable[[Settings, ConversationPipeline], Any] | None = None,
     install_signals: bool = True,
+    cache_path: str | Path | None = None,
 ) -> None:
     """Wire adapters, manage CLI-owned HTTP client lifetime, and run SatelliteService."""
     event = stop_event if stop_event is not None else asyncio.Event()
@@ -118,13 +135,37 @@ async def run_service(
         stt = _make_stt(settings)
         chat = HermesChat(settings, http_client=http_client)
         tts = _make_tts(settings)
-        fastpath = (
-            HAFastPath(settings.ha_url, settings.ha_token, http_client=http_client)
-            if settings.ha_url and settings.ha_token
-            else None
-        )
+        fastpath = None
+        if settings.ha_url and settings.ha_token:
+            ha_url: str = settings.ha_url
+            ha_token: str = settings.ha_token
+            cache = (
+                HAEntityCache(
+                    cache_path,
+                    ha_url,
+                    ha_token,
+                    http_client=http_client,
+                    registry_aliases=lambda: fetch_entity_aliases(ha_url, ha_token),
+                )
+                if cache_path is not None
+                else None
+            )
+            fastpath = HAFastPath(
+                ha_url,
+                ha_token,
+                http_client=http_client,
+                keywords=_ha_keywords(settings),
+                registry_aliases=lambda: fetch_entity_aliases(ha_url, ha_token),
+                entity_provider=cache.entities if cache is not None else None,
+            )
         pipeline = ConversationPipeline(
-            stt, chat, tts, language=settings.reply_language, fastpath=fastpath, ha_only=settings.ha_only
+            stt,
+            chat,
+            tts,
+            language=settings.reply_language,
+            fastpath=fastpath,
+            ha_only=settings.ha_only,
+            system_prompt=settings.hermes_system_prompt,
         )
         service = (
             service_factory(settings, pipeline)
@@ -186,7 +227,12 @@ def main(
             if asyncio.iscoroutine(result):
                 asyncio.run(result)
         else:
-            asyncio.run(run_service(settings))
+            asyncio.run(
+                run_service(
+                    settings,
+                    cache_path=cache_path_for_config(args.config) if args.config else None,
+                )
+            )
     except KeyboardInterrupt:
         log_event(
             _LOGGER,

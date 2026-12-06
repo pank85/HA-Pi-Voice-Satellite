@@ -12,9 +12,71 @@
       Configuration error: {{ error }}
     </div>
   {% endif %}
+  {% if ha_status %}
+    <div class="alert {% if ha_status_error %}alert-err{% else %}alert-ok{% endif %}" role="status">
+      {{ ha_status }}
+    </div>
+  {% endif %}
 
 <form method="post" action="/settings/general" autocomplete="off">
-<section class="card"><h2>Conversation mode</h2><div class="field"><label for="ha_only">Mode</label><select id="ha_only" name="ha_only"><option value="true" {% if values.homeassistant.only %}selected{% endif %}>Lite / HA Only</option><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Enhanced</option></select><p class="hint">Supported Home Assistant commands are tried first when configured. Lite requires an HA token and rejects unmatched or unresolved commands. Enhanced falls back to Hermes for unmatched or unresolved commands; HA service or network errors may not fall back.</p></div></section>    <section class="card">
+<section class="card">
+  <h2>Home Assistant</h2>
+  <div class="grid">
+    <div class="field">
+      <label for="ha_only">Mode</label>
+      <select id="ha_only" name="ha_only"><option value="true" {% if values.homeassistant.only %}selected{% endif %}>Lite / HA Only</option><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Enhanced</option></select>
+      <p class="hint">Supported Home Assistant commands are tried first when configured. Lite requires an HA token and rejects unmatched or unresolved commands. Enhanced falls back to Hermes for unmatched or unresolved commands; HA service or network errors may not fall back.</p>
+    </div>
+  </div>
+  <h3 class="section-title">Spoken keywords</h3>
+  <p class="hint">Comma-separated words that start a device command. Matching also searches each entity's Assist aliases, not only its name. Leave a field empty to disable that keyword set.</p>
+  <div class="grid">
+    <div class="field">
+      <label for="on_words">Turn on</label>
+      <input id="on_words" name="on_words" type="text" value="{{ values.homeassistant.on_words }}">
+      <p class="hint">e.g. άναψε, ανάψτε, άνοιξε, turn on</p>
+    </div>
+    <div class="field">
+      <label for="off_words">Turn off</label>
+      <input id="off_words" name="off_words" type="text" value="{{ values.homeassistant.off_words }}">
+      <p class="hint">e.g. σβήσε, σβήστε, κλείσε, turn off</p>
+    </div>
+    <div class="field">
+      <label for="open_words">Open cover</label>
+      <input id="open_words" name="open_words" type="text" value="{{ values.homeassistant.open_words }}">
+      <p class="hint">e.g. ανέβασε, ανεβάστε, open cover</p>
+    </div>
+    <div class="field">
+      <label for="close_words">Close cover</label>
+      <input id="close_words" name="close_words" type="text" value="{{ values.homeassistant.close_words }}">
+      <p class="hint">e.g. κατέβασε, κατεβάστε, close cover</p>
+    </div>
+    <div class="field">
+      <label for="generic_words">Generic device words</label>
+      <input id="generic_words" name="generic_words" type="text" value="{{ values.homeassistant.generic_words }}">
+      <p class="hint">Dropped before matching, so «φως βούδα» still finds «Σποτ Βούδας».</p>
+    </div>
+  </div>
+  <div class="actions">
+    <span class="hint">
+      {% if ha_cache.count %}
+        {{ ha_cache.count }} entities cached{% if ha_cache.updated %} · updated {{ ha_cache.updated }}{% endif %}
+      {% else %}
+        No cached entities yet.
+      {% endif %}
+    </span>
+    <button type="submit" formaction="/ha/refresh" formmethod="post">Refresh HA entities</button>
+  </div>
+</section>
+<section class="card">
+  <h2>Voice prompt</h2>
+  <div class="field">
+    <label for="system_prompt">Base prompt (prepended to every voice request)</label>
+    <textarea id="system_prompt" name="system_prompt" rows="7" placeholder="Leave empty to use the built-in speakable-answer prompt">{{ values.hermes.system_prompt or '' }}</textarea>
+    <p class="hint">Sent as the system message before each transcribed request. Use <code>{language}</code> for the reply language name (e.g. Ελληνικά) and <code>{language_code}</code> for its ISO code (e.g. el). Empty = built-in prompt.</p>
+  </div>
+</section>
+<section class="card">
       <h2>Hermes API</h2>
       <div class="grid">
         <div class="field">

@@ -1,5 +1,7 @@
 """Tests for the direct Home Assistant fast path."""
 
+import json
+
 import httpx
 import pytest
 
@@ -7,7 +9,9 @@ from hermes_voice_satellite.ha_fastpath import (
     HACommand,
     HAEntity,
     HAFastPath,
+    HAKeywords,
     _normalize,
+    fetch_entity_aliases,
     parse_ha_command,
     resolve_entity,
 )
@@ -179,6 +183,138 @@ def test_english_generic_device_matching():
 @pytest.mark.parametrize("text", ["turn the light on and off", "turn on the light off", "turn on", "turn offbeat"])
 def test_english_unsafe_or_incomplete_commands_fall_back(text):
     assert parse_ha_command(text) is None
+
+
+def test_custom_keywords_replace_the_defaults():
+    keywords = HAKeywords(on_words=("fire up",), off_words=())
+    assert parse_ha_command("fire up the lamp", keywords) == HACommand("", "turn_on", "lamp")
+    assert parse_ha_command("άναψε το φως", keywords) is None
+    assert parse_ha_command("σβήσε το φως", keywords) is None
+
+
+def test_custom_generic_words_change_matching():
+    entities = [HAEntity("light.bedroom", "Bedroom lamp", "light")]
+    command = HACommand("", "turn_on", "bedroom lamp")
+    narrow = resolve_entity(command, entities, generic_words=frozenset({"lamp"}))
+    broad = resolve_entity(command, entities, generic_words=frozenset())
+    assert narrow is not None and narrow.entity_id == "light.bedroom"
+    assert broad is not None
+
+
+def test_assist_alias_matches_like_a_friendly_name():
+    entities = [HAEntity("light.spot", "Σποτ Βούδας", "light", aliases=("βοηθός φωτός",))]
+    command = HACommand("", "turn_on", "βοηθός φωτός")
+    matched = resolve_entity(command, entities)
+    assert matched is not None and matched.entity_id == "light.spot"
+
+
+def test_alias_can_be_ambiguous():
+    entities = [
+        HAEntity("light.a", "Λάμπα Α", "light", aliases=("γωνία",)),
+        HAEntity("light.b", "Λάμπα Β", "light", aliases=("γωνία",)),
+    ]
+    assert resolve_entity(HACommand("", "turn_on", "γωνία"), entities) is None
+
+
+@pytest.mark.asyncio
+async def test_handle_matches_registry_alias():
+    requests: list[httpx.Request] = []
+
+    async def aliases() -> dict[str, tuple[str, ...]]:
+        return {"light.spot_bouda": ("γωνιακό σποτ",)}
+
+    fastpath = HAFastPath(
+        "http://ha.local:8123", "tok", http_client=_client(requests), registry_aliases=aliases
+    )
+    reply = await fastpath.handle("άναψε το γωνιακό σποτ")
+    assert reply == "Έτοιμο, άναψα το Σποτ Βούδας."
+
+
+@pytest.mark.asyncio
+async def test_registry_alias_failure_falls_back_to_friendly_names():
+    requests: list[httpx.Request] = []
+
+    async def broken() -> dict[str, tuple[str, ...]]:
+        raise OSError("websocket unavailable")
+
+    fastpath = HAFastPath(
+        "http://ha.local:8123", "tok", http_client=_client(requests), registry_aliases=broken
+    )
+    reply = await fastpath.handle("άναψε το σποτ βούδα")
+    assert reply == "Έτοιμο, άναψα το Σποτ Βούδας."
+
+
+@pytest.mark.asyncio
+async def test_handle_uses_entity_provider_instead_of_ha_states():
+    requests: list[httpx.Request] = []
+
+    async def provider() -> list[HAEntity]:
+        return [HAEntity("light.spot_bouda", "Σποτ Βούδας", "light")]
+
+    fastpath = HAFastPath(
+        "http://ha.local:8123", "tok", http_client=_client(requests), entity_provider=provider
+    )
+    reply = await fastpath.handle("άναψε το σποτ βούδα")
+    assert reply == "Έτοιμο, άναψα το Σποτ Βούδας."
+    assert not [request for request in requests if request.url.path == "/api/states"]
+
+
+class _FakeSocket:
+    def __init__(self, replies: list[str]) -> None:
+        self._replies = list(replies)
+        self.sent: list[str] = []
+
+    async def recv(self) -> str:
+        return self._replies.pop(0)
+
+    async def send(self, payload: str) -> None:
+        self.sent.append(payload)
+
+    async def __aenter__(self) -> "_FakeSocket":
+        return self
+
+    async def __aexit__(self, *exc: object) -> bool:
+        return False
+
+
+@pytest.mark.asyncio
+async def test_fetch_entity_aliases_parses_registry(monkeypatch):
+    socket = _FakeSocket(
+        [
+            json.dumps({"type": "auth_required"}),
+            json.dumps({"type": "auth_ok"}),
+            json.dumps(
+                {
+                    "id": 1,
+                    "type": "result",
+                    "success": True,
+                    "result": [
+                        {"entity_id": "light.a", "aliases": ["σποτ", 3, "  "]},
+                        {"entity_id": "switch.b", "aliases": []},
+                    ],
+                }
+            ),
+        ]
+    )
+    monkeypatch.setattr("hermes_voice_satellite.ha_fastpath.websockets.connect", lambda *a, **k: socket)
+    aliases = await fetch_entity_aliases("http://ha.local:8123/", "tok")
+    assert aliases == {"light.a": ("σποτ",)}
+    assert json.loads(socket.sent[0]) == {"type": "auth", "access_token": "tok"}
+    assert json.loads(socket.sent[1]) == {"id": 1, "type": "config/entity_registry/list"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_entity_aliases_degrades_on_auth_failure(monkeypatch):
+    socket = _FakeSocket(
+        [json.dumps({"type": "auth_required"}), json.dumps({"type": "auth_invalid"})]
+    )
+    monkeypatch.setattr("hermes_voice_satellite.ha_fastpath.websockets.connect", lambda *a, **k: socket)
+    assert await fetch_entity_aliases("http://ha.local:8123", "bad") == {}
+
+
+@pytest.mark.asyncio
+async def test_fetch_entity_aliases_rejects_non_http_url():
+    assert await fetch_entity_aliases("tcp://ha.local:8123", "tok") == {}
 
 @pytest.mark.parametrize("text,expected", [
     ("turn on the bedroom light to 50 percent", None),
