@@ -72,8 +72,8 @@
   <h2>Voice prompt</h2>
   <div class="field">
     <label for="system_prompt">Base prompt (prepended to every voice request)</label>
-    <textarea id="system_prompt" name="system_prompt" rows="7" placeholder="Leave empty to use the built-in speakable-answer prompt">{{ values.hermes.system_prompt or '' }}</textarea>
-    <p class="hint">Sent as the system message before each transcribed request. Use <code>{language}</code> for the reply language name (e.g. Ελληνικά) and <code>{language_code}</code> for its ISO code (e.g. el). Empty = built-in prompt.</p>
+    <textarea id="system_prompt" name="system_prompt" rows="9">{{ values.hermes.system_prompt or '' }}</textarea>
+    <p class="hint">Prefilled with the built-in default. Edit it to tweak the wording; leaving it exactly as the default keeps the built-in prompt (so future improvements apply). Use <code>{language}</code> for the reply language name (e.g. Ελληνικά) and <code>{language_code}</code> for its ISO code (e.g. el).</p>
   </div>
 </section>
 <section class="card">

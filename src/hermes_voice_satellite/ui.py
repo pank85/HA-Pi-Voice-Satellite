@@ -39,6 +39,7 @@ from .config import (
 from .device_control import list_device_controls, set_device_control
 from .ha_cache import HAEntityCache, cache_path_for_config, read_cache_status
 from .ha_fastpath import fetch_entity_aliases
+from .pipeline import VOICE_PROMPT_TEMPLATE
 from .services import HermesChat, ServiceError, WyomingTTS, _encode_wav
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 
@@ -49,6 +50,13 @@ MAX_LOG_LINES = 500
 LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+
+def _prompt_override(value: Any) -> Any:
+    """Treat the built-in default prompt as "no override" so it keeps following updates."""
+    if isinstance(value, str) and value.strip() == VOICE_PROMPT_TEMPLATE.strip():
+        return ""
+    return value
 
 
 def _page(items: Sequence[Any], request: Request, parameter: str, *, size: int = 10, latest: bool = False) -> dict[str, Any]:
@@ -441,6 +449,11 @@ def create_app(
             elif raw is None:
                 view_values["homeassistant"][key] = ""
         cache_status = read_cache_status(cache_path_for_config(config_file))
+        # Show the effective prompt: the stored override, or the built-in default
+        # so it can be inspected and tweaked instead of retyped from memory.
+        view_values["hermes"]["system_prompt"] = (
+            view_values["hermes"].get("system_prompt") or VOICE_PROMPT_TEMPLATE
+        )
         context = {
             "active_page": "settings",
             "values": view_values,
@@ -564,7 +577,11 @@ def create_app(
                 "model": hermes_model,
                 "session_id": hermes_session_id if hermes_session_id is not None else base_values["hermes"].get("session_id", ""),
                 "reply_language": reply_language or base_values["hermes"].get("reply_language", "el"),
-                "system_prompt": system_prompt if system_prompt is not None else base_values["hermes"].get("system_prompt", ""),
+                "system_prompt": _prompt_override(
+                    system_prompt
+                    if system_prompt is not None
+                    else base_values["hermes"].get("system_prompt", "")
+                ),
             },
             "tts": {
                 "uri": tts_uri,
@@ -738,6 +755,10 @@ def create_app(
         for name, (section, key) in fields[scope].items():
             if name in form and isinstance(form[name], str):
                 values[section][key] = form[name]
+        if scope == "general":
+            values["hermes"]["system_prompt"] = _prompt_override(
+                values["hermes"].get("system_prompt")
+            )
         updates = {key: form[name] for name, key in secrets[scope].items()
                    if name in form and isinstance(form[name], str)}
         try:

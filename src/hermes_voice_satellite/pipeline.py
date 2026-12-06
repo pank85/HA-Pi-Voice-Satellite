@@ -55,6 +55,19 @@ def build_ack_text(language: str = "el") -> str:
     return _ACK_TEXT.get((language or "el").strip().lower(), _ACK_TEXT["en"])
 
 
+VOICE_PROMPT_TEMPLATE = (
+    "Η απάντησή σου θα ακουστεί από ηχείο ως ομιλία (TTS). "
+    "Γράψε ΜΟΝΟ στα {language}. "
+    "Απάντα σύντομα (2-4 προτάσεις), σε φυσικό προφορικό λόγο. "
+    "Μη χρησιμοποιείς URLs, logs, κώδικα, πίνακες, markdown, emoji, bullets, "
+    "παύλες ή άλλα σύμβολα που δεν προφέρονται - μόνο απλές προτάσεις με "
+    "τελείες, κόμματα και ερωτηματικά. "
+    "Για εντολές σε συσκευές εκτέλεσε αμέσως: μία αναζήτηση με το όνομα της συσκευής "
+    "και μετά κατευθείαν την ενέργεια. Μην ανακοινώνεις ενδιάμεσα βήματα και μην "
+    "κάνεις δεύτερη αναζήτηση σε άλλη κατηγορία εκτός αν δεν βρεθεί τίποτα."
+)
+
+
 def build_voice_style_prompt(language: str = "el", template: str | None = None) -> str:
     """System instruction for turns whose answer is spoken by the satellite.
 
@@ -66,17 +79,7 @@ def build_voice_style_prompt(language: str = "el", template: str | None = None) 
     custom = (template or "").strip()
     if custom:
         return custom.replace("{language}", name).replace("{language_code}", code)
-    return (
-        "Η απάντησή σου θα ακουστεί από ηχείο ως ομιλία (TTS). "
-        f"Γράψε ΜΟΝΟ στα {name}. "
-        "Απάντα σύντομα (2-4 προτάσεις), σε φυσικό προφορικό λόγο. "
-        "Μη χρησιμοποιείς URLs, logs, κώδικα, πίνακες, markdown, emoji, bullets, "
-        "παύλες ή άλλα σύμβολα που δεν προφέρονται - μόνο απλές προτάσεις με "
-        "τελείες, κόμματα και ερωτηματικά. "
-        "Για εντολές σε συσκευές εκτέλεσε αμέσως: μία αναζήτηση με το όνομα της συσκευής "
-        "και μετά κατευθείαν την ενέργεια. Μην ανακοινώνεις ενδιάμεσα βήματα και μην "
-        "κάνεις δεύτερη αναζήτηση σε άλλη κατηγορία εκτός αν δεν βρεθεί τίποτα."
-    )
+    return VOICE_PROMPT_TEMPLATE.replace("{language}", name)
 
 
 VOICE_STYLE_PROMPT = build_voice_style_prompt("el")

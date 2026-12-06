@@ -780,6 +780,8 @@ async def test_scoped_ha_only_requires_token_or_process_environment(tmp_path: Pa
 
 
 async def test_settings_page_renders_ha_keywords_and_prompt_fields(tmp_path: Path) -> None:
+    from hermes_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
+
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         page = await client.get("/")
@@ -789,6 +791,42 @@ async def test_settings_page_renders_ha_keywords_and_prompt_fields(tmp_path: Pat
     # Defaults are prefilled so the user edits the effective keyword sets.
     assert "άναψε" in page.text
     assert "φως" in page.text
+    # The base prompt shows the built-in default, ready to tweak.
+    assert VOICE_PROMPT_TEMPLATE in page.text
+
+
+async def test_saving_the_default_prompt_keeps_the_builtin(tmp_path: Path) -> None:
+    from hermes_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
+
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/settings/general", data={"system_prompt": VOICE_PROMPT_TEMPLATE})
+    assert response.status_code == 303
+    settings = load_settings(str(cfg), environ={"API_SERVER_KEY": "k"})
+    assert settings.hermes_system_prompt is None
+    assert 'system_prompt = ""' in cfg.read_text(encoding="utf-8")
+
+
+async def test_saving_a_tweaked_prompt_stores_the_override(tmp_path: Path) -> None:
+    from hermes_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
+
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    tweaked = VOICE_PROMPT_TEMPLATE.replace("(2-4 προτάσεις)", "(1-2 προτάσεις)")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/settings/general", data={"system_prompt": tweaked})
+        assert response.status_code == 303
+        page = await client.get("/")
+    settings = load_settings(str(cfg), environ={"API_SERVER_KEY": "k"})
+    assert settings.hermes_system_prompt == tweaked
+    assert "(1-2 προτάσεις)" in page.text
 
 
 async def test_general_settings_save_keywords_and_prompt(tmp_path: Path) -> None:
