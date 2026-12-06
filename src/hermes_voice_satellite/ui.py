@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import signal
 import threading
 import time
 from collections import deque
@@ -47,6 +48,7 @@ DEFAULT_UI_HOST = "127.0.0.1"
 DEFAULT_UI_PORT = 8080
 DEFAULT_LOG_LINES = 50
 MAX_LOG_LINES = 500
+DEFAULT_SATELLITE_PID_FILE = "/config/satellite.pid"
 LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
@@ -356,6 +358,34 @@ async def download_piper_voice(
     return written
 
 
+def satellite_restarter(pid_file: str | Path | None = None) -> Callable[[], str | None]:
+    """Return a callable that restarts the satellite via its supervised PID.
+
+    The container entrypoint supervises the satellite and rewrites the PID file
+    on every start, so a SIGTERM here makes it respawn with the saved config.
+    The callable returns an error message, or None when the signal was sent.
+    """
+
+    def _restart() -> str | None:
+        path = Path(pid_file or os.environ.get("SATELLITE_PID_FILE", DEFAULT_SATELLITE_PID_FILE))
+        try:
+            pid = int(path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return (
+                f"Satellite PID file not found at {path}. "
+                "Restart the container instead: docker restart ha-satellite-overload-app-1"
+            )
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return f"Satellite process {pid} is not running."
+        except PermissionError:
+            return f"Not allowed to signal satellite process {pid}."
+        return None
+
+    return _restart
+
+
 def create_app(
     *,
     config_path: str | Path = Path("satellite.toml"),
@@ -368,6 +398,7 @@ def create_app(
     piper_voices_dir: str | Path | None = None,
     device_list: Callable | None = None,
     device_set: Callable | None = None,
+    restart_service: Callable[[], str | None] | None = None,
 ) -> FastAPI:
     """Create the FastAPI web UI application."""
     config_file = Path(config_path)
@@ -417,7 +448,7 @@ def create_app(
     @app.middleware("http")
     async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
         if request.method == "POST" and request.url.path in {
-            "/settings", "/settings/device", "/settings/voice", "/settings/general", "/ha/refresh"
+            "/settings", "/settings/device", "/settings/voice", "/settings/general", "/ha/refresh", "/restart"
         } and _cross_origin(request):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
         return await call_next(request)
@@ -431,6 +462,8 @@ def create_app(
         status_code: int = 200,
         ha_status: str | None = None,
         ha_status_error: bool = False,
+        restart_status: str | None = None,
+        restart_status_error: bool = False,
     ) -> Response:
         # Submitted form values are strings; Jinja treats even "false" as true.
         view_values = {section: dict(items) for section, items in values.items()}
@@ -466,6 +499,9 @@ def create_app(
             "error": error,
             "ha_status": ha_status,
             "ha_status_error": ha_status_error,
+            "restart_status": restart_status,
+            "restart_status_error": restart_status_error,
+            "restart_available": restart_service is not None,
             "ha_cache": {
                 "count": cache_status.count,
                 "updated": (
@@ -488,13 +524,23 @@ def create_app(
         return JSONResponse({"status": "ok"}, headers=_NO_STORE_HEADERS)
 
     @app.get("/", response_class=HTMLResponse)
-    async def settings_page(request: Request, saved: bool = False, ha: str = "") -> Response:
+    async def settings_page(request: Request, saved: bool = False, ha: str = "", restart: str = "",
+                            detail: str = "") -> Response:
         values, error = _load_values_for_view(config_file)
         ha_status = {
             "refreshed": "Home Assistant entities refreshed.",
             "failed": "Home Assistant refresh failed. Check the HA URL and token.",
             "missing": "Set the Home Assistant URL and token before refreshing.",
         }.get(ha)
+        restart_status = None
+        restart_status_error = restart == "error"
+        if restart == "done":
+            restart_status = "Satellite restart requested. It reconnects in a few seconds."
+        elif restart == "unavailable":
+            restart_status = "Restart is not available from this UI instance. Restart the container instead."
+            restart_status_error = True
+        elif restart == "error":
+            restart_status = detail or "Satellite restart failed."
         return _render_settings(
             request,
             values=values,
@@ -502,6 +548,8 @@ def create_app(
             error=error,
             ha_status=ha_status,
             ha_status_error=ha in ("failed", "missing"),
+            restart_status=restart_status,
+            restart_status_error=restart_status_error,
         )
 
     @app.post("/ha/refresh")
@@ -525,6 +573,19 @@ def create_app(
             except (ServiceError, OSError):
                 return RedirectResponse(url="/?ha=failed", status_code=303, headers=_NO_STORE_HEADERS)
         return RedirectResponse(url="/?ha=refreshed", status_code=303, headers=_NO_STORE_HEADERS)
+
+    @app.post("/restart")
+    async def restart_satellite() -> Response:
+        if restart_service is None:
+            return RedirectResponse(url="/?restart=unavailable", status_code=303, headers=_NO_STORE_HEADERS)
+        detail = restart_service()
+        if detail:
+            return RedirectResponse(
+                url="/?restart=error&detail=" + quote(detail),
+                status_code=303,
+                headers=_NO_STORE_HEADERS,
+            )
+        return RedirectResponse(url="/?restart=done", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.post("/settings")
     async def save_settings(
@@ -998,6 +1059,7 @@ def main(
         log_path=args.log_file,
         status_path=args.status_file,
         piper_voices_dir=args.piper_voices_dir,
+        restart_service=satellite_restarter(),
     )
     if runner is not None:
         runner(app, args.host, args.port)
@@ -1018,6 +1080,7 @@ __all__ = [
     "main",
     "read_last_log_lines",
     "resolve_service_state",
+    "satellite_restarter",
 ]
 
 if __name__ == "__main__":

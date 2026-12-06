@@ -7,6 +7,11 @@
       Settings saved. Restart the satellite service to apply changes.
     </div>
   {% endif %}
+  {% if restart_status %}
+    <div class="alert {% if restart_status_error %}alert-err{% else %}alert-ok{% endif %}" role="status">
+      {{ restart_status }}
+    </div>
+  {% endif %}
   {% if error %}
     <div class="alert alert-err" role="alert">
       Configuration error: {{ error }}
@@ -154,4 +159,16 @@
           <p class="hint">Bearer key for the Hermes API calls. Must match the key the Hermes endpoint expects.</p>
         </div>
 </div></section><div class="actions"><span class="hint">Restart the satellite service after saving.</span><button type="submit">Save settings</button></div></form>
+<section class="card" id="service">
+  <h2>Satellite service</h2>
+  <p class="hint">Saved settings are applied when the satellite process restarts. The web UI stays up; the voice service reconnects in a few seconds.</p>
+  <form method="post" action="/restart">
+    {% if restart_available %}
+      <button type="submit">Restart satellite</button>
+    {% else %}
+      <button type="submit" disabled>Restart satellite</button>
+      <p class="hint">Restart is not available from this UI instance. Restart the container instead: <code>docker restart ha-satellite-overload-app-1</code></p>
+    {% endif %}
+  </form>
+</section>
 {% endblock %}

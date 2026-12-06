@@ -1,6 +1,7 @@
 """Run with PYTHONPATH=src python3 -m unittest discover -s deploy -p 'test_*.py'."""
 import importlib.util
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -44,6 +45,48 @@ class ResolveEnvTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             env = entrypoint.resolve_env({'ENV_FILE': str(Path(directory) / '.env')})
         self.assertEqual(env['UI_HOST'], '0.0.0.0')
+
+
+class SuperviseSatelliteTests(unittest.TestCase):
+    def test_respawns_after_exit_and_unlinks_pid_file(self):
+        stop = threading.Event()
+        pid_path_holder = {}
+
+        class FakeChild:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def wait(self):
+                pid_path_holder['seen'].append(
+                    pid_path_holder['path'].read_text().strip())
+                if len(pid_path_holder['seen']) == 2:
+                    stop.set()
+                return 0
+
+            def poll(self):
+                return 0
+
+            def terminate(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            pid_path = Path(directory) / 'satellite.pid'
+            pid_path_holder['path'] = pid_path
+            pid_path_holder['seen'] = []
+            env = {
+                'LOG_FILE': str(Path(directory) / 'satellite.log'),
+                'SATELLITE_PID_FILE': str(pid_path),
+                'CONFIG_PATH': '/config/satellite.toml',
+            }
+            pids = iter([111, 222])
+            entrypoint.supervise_satellite(
+                env,
+                spawn=lambda: FakeChild(next(pids)),
+                sleep=lambda seconds: None,
+                stop_event=stop,
+            )
+            self.assertFalse(pid_path.exists())
+        self.assertEqual(pid_path_holder['seen'], ['111', '222'])
 
 
 if __name__ == '__main__':

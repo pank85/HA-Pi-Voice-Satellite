@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import signal
 import stat
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from hermes_voice_satellite.ui import (
     create_app,
     main,
     parse_session_turns,
+    satellite_restarter,
 )
 
 
@@ -944,3 +947,93 @@ async def test_refresh_ha_entities_failure_reports_error(tmp_path: Path, monkeyp
         response = await client.post("/ha/refresh")
     assert response.status_code == 303
     assert response.headers["location"] == "/?ha=failed"
+
+
+async def test_restart_endpoint_signals_the_satellite(tmp_path: Path) -> None:
+    calls: list[bool] = []
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        restart_service=lambda: calls.append(True),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/restart")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/?restart=done"
+        page = await client.get("/?restart=done")
+    assert calls == [True]
+    assert "Satellite restart requested" in page.text
+    assert 'action="/restart"' in page.text
+
+
+async def test_restart_endpoint_reports_a_restarter_error(tmp_path: Path) -> None:
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        restart_service=lambda: "Satellite PID file not found at /config/satellite.pid",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/restart")
+        assert response.status_code == 303
+        assert response.headers["location"].startswith("/?restart=error&detail=")
+        page = await client.get(response.headers["location"])
+    assert "Satellite PID file not found" in page.text
+
+
+async def test_restart_endpoint_unavailable_without_restarter(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post("/restart")
+        page = await client.get("/")
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?restart=unavailable"
+    assert "Restart satellite" in page.text
+    assert "disabled" in page.text
+
+
+async def test_restart_endpoint_rejects_cross_origin(tmp_path: Path) -> None:
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        restart_service=lambda: None,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://hvs.example", follow_redirects=False
+    ) as client:
+        response = await client.post("/restart", data={}, headers={"origin": "https://evil.example"})
+    assert response.status_code == 403
+
+
+def test_satellite_restarter_signals_the_pid_file(tmp_path: Path) -> None:
+    pid_file = tmp_path / "satellite.pid"
+    process = subprocess.Popen(["sleep", "30"])
+    try:
+        pid_file.write_text(f"{process.pid}\n", encoding="utf-8")
+        assert satellite_restarter(pid_file)() is None
+        assert process.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def test_satellite_restarter_reports_a_missing_pid_file(tmp_path: Path) -> None:
+    message = satellite_restarter(tmp_path / "missing.pid")()
+    assert message is not None
+    assert "PID file not found" in message
+
+
+def test_satellite_restarter_reports_a_dead_process(tmp_path: Path) -> None:
+    process = subprocess.Popen(["true"])
+    process.wait(timeout=10)
+    pid_file = tmp_path / "satellite.pid"
+    pid_file.write_text(f"{process.pid}\n", encoding="utf-8")
+    message = satellite_restarter(pid_file)()
+    assert message is not None
+    assert "not running" in message
