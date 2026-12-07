@@ -1,5 +1,5 @@
 # Example non-secret configuration. Pass with: --config satellite.example.toml
-# Secrets (API_SERVER_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) must come
+# Secrets (PI_API_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) must come
 # from the environment - they are rejected in this file.
 
 [satellite]
@@ -11,14 +11,14 @@ uri = "tcp://127.0.0.1:10300"
 model = "small"
 language = "el"
 
-[hermes]
-base_url = "http://127.0.0.1:8642/v1"
-model = "hermes-agent"
+[pi]
+agent_url = "http://127.0.0.1:8091"
+reply_language = "el"
 # system_prompt = "Απάντα σύντομα στα {language}."   # optional; empty = built-in voice prompt
 
 [homeassistant]
 # url = "http://127.0.0.1:8123"   # enables the direct HA fast path (needs HASS_TOKEN)
-# only = false                    # true = answer "Δεν το κατάλαβα." instead of calling Hermes
+# only = false                    # true = answer "Δεν το κατάλαβα." instead of calling the agent
 # on_words = ["άναψε", "άνοιξε", "turn on"]
 # off_words = ["σβήσε", "κλείσε", "turn off"]
 # open_words = ["ανέβασε", "open cover"]

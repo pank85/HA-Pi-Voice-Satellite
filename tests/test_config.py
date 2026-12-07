@@ -7,13 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from hermes_voice_satellite import ConfigError, Settings, load_settings
+from ha_pi_voice_satellite import ConfigError, Settings, load_settings
 
 
 def _base_env() -> dict[str, str]:
     return {
         "SATELLITE_HOST": "192.168.1.50",
-        "API_SERVER_KEY": "super-secret-api-key-123",
     }
 
 
@@ -25,9 +24,9 @@ def test_defaults_with_required_env() -> None:
     assert settings.satellite_noise_psk is None
     assert settings.satellite_password is None
     assert settings.stt_uri == "tcp://127.0.0.1:10300"
-    assert settings.hermes_base_url == "http://127.0.0.1:8642/v1"
-    assert settings.hermes_model == "hermes-agent"
-    assert settings.hermes_api_key == "super-secret-api-key-123"
+    assert settings.pi_agent_url == "http://127.0.0.1:8091"
+    assert settings.reply_language == "el"
+    assert settings.system_prompt is None
     assert settings.tts_uri == "tcp://127.0.0.1:10200"
     assert settings.tts_voice == "el_GR-rapunzelina-medium"
     assert settings.request_timeout == 60.0
@@ -46,13 +45,13 @@ def test_settings_is_frozen() -> None:
         settings.satellite_port = 6054  # type: ignore[misc]
 
 
-def test_hermes_session_id_parsed_and_validated() -> None:
-    env = {**_base_env(), "HERMES_CHAT_SESSION_ID": "voice.main-1"}
-    assert load_settings(environ=env).hermes_session_id == "voice.main-1"
-    assert load_settings(environ=_base_env()).hermes_session_id is None
-    for bad in ("bad id", "x" * 129, "συνεδρια"):
+def test_pi_agent_url_parsed_and_validated() -> None:
+    env = {**_base_env(), "PI_AGENT_URL": "http://agent:8091"}
+    assert load_settings(environ=env).pi_agent_url == "http://agent:8091"
+    assert load_settings(environ=_base_env()).pi_agent_url == "http://127.0.0.1:8091"
+    for bad in ("file:///tmp/agent", "http://user:secret@agent:8091", "http://agent:8091?x=1"):
         with pytest.raises(ConfigError):
-            load_settings(environ={**_base_env(), "HERMES_CHAT_SESSION_ID": bad})
+            load_settings(environ={**_base_env(), "PI_AGENT_URL": bad})
 
 
 def test_env_overrides_toml(tmp_path: Path) -> None:
@@ -66,9 +65,9 @@ port = 6054
 [stt]
 uri = "tcp://10.0.0.20:10300"
 
-[hermes]
-base_url = "http://10.0.0.30:8642/v1"
-model = "toml-model"
+[pi]
+agent_url = "http://10.0.0.30:8091"
+reply_language = "en"
 
 [tts]
 uri = "tcp://10.0.0.20:10200"
@@ -82,8 +81,7 @@ log_level = "warning"
     )
     env = {
         "SATELLITE_HOST": "10.0.0.99",
-        "HERMES_MODEL": "env-model",
-        "API_SERVER_KEY": "env-secret-key",
+        "PI_REPLY_LANGUAGE": "de",
         "SATELLITE_NOISE_PSK": "env-psk-secret",
         "SATELLITE_PASSWORD": "env-password-secret",
         "LOG_LEVEL": "debug",
@@ -92,8 +90,8 @@ log_level = "warning"
     assert settings.satellite_host == "10.0.0.99"
     assert settings.satellite_port == 6054
     assert settings.stt_uri == "tcp://10.0.0.20:10300"
-    assert settings.hermes_base_url == "http://10.0.0.30:8642/v1"
-    assert settings.hermes_model == "env-model"
+    assert settings.pi_agent_url == "http://10.0.0.30:8091"
+    assert settings.reply_language == "de"
     assert settings.tts_voice == "en_US-lessac-medium"
     assert settings.request_timeout == 45.0
     assert settings.log_level == "DEBUG"
@@ -101,7 +99,7 @@ log_level = "warning"
     assert settings.satellite_password == "env-password-secret"
 
 
-@pytest.mark.parametrize("missing_key", ["SATELLITE_HOST", "API_SERVER_KEY"])
+@pytest.mark.parametrize("missing_key", ["SATELLITE_HOST"])
 def test_missing_required_values(missing_key: str) -> None:
     env = _base_env()
     del env[missing_key]
@@ -114,7 +112,7 @@ def test_missing_required_values(missing_key: str) -> None:
     [
         '[satellite]\nhost = "10.0.0.1"\nnoise_psk = "leaked-psk"\n',
         '[satellite]\nhost = "10.0.0.1"\npassword = "leaked-password"\n',
-        '[hermes]\napi_key = "leaked-api-key"\n',
+        '[pi]\napi_key = "leaked-api-key"\n',
     ],
 )
 def test_secret_rejected_in_toml_without_leaking_value(tmp_path: Path, toml_body: str) -> None:
@@ -148,8 +146,8 @@ def test_unknown_toml_keys_rejected(tmp_path: Path, toml_body: str) -> None:
         ("STT_URI", "tcp://127.0.0.1"),
         ("STT_URI", "tcp://user:pass@127.0.0.1:10300"),
         ("TTS_URI", "ws://127.0.0.1:10200"),
-        ("HERMES_BASE_URL", "tcp://127.0.0.1:8642/v1"),
-        ("HERMES_BASE_URL", "https://user:secret@127.0.0.1:8642/v1"),
+        ("PI_AGENT_URL", "tcp://127.0.0.1:8091"),
+        ("PI_AGENT_URL", "https://user:secret@127.0.0.1:8091"),
         ("SATELLITE_PORT", "0"),
         ("SATELLITE_PORT", "70000"),
         ("SATELLITE_PORT", "not-an-int"),
@@ -168,7 +166,7 @@ def test_invalid_env_values_rejected(env_key: str, bad_value: str) -> None:
     env[env_key] = bad_value
     with pytest.raises(ConfigError) as exc_info:
         load_settings(environ=env)
-    assert "super-secret-api-key-123" not in str(exc_info.value)
+    assert "secret" not in str(exc_info.value)
 
 
 def test_conflicting_reconnect_bounds_rejected() -> None:
@@ -185,7 +183,6 @@ def test_no_secrets_in_repr() -> None:
     env["SATELLITE_PASSWORD"] = "pw-secret-xyz"
     settings = load_settings(environ=env)
     rendered = repr(settings)
-    assert "super-secret-api-key-123" not in rendered
     assert "psk-secret-xyz" not in rendered
     assert "pw-secret-xyz" not in rendered
 
@@ -203,7 +200,7 @@ def test_stt_and_tts_extended_settings_defaults_and_overrides(tmp_path: Path) ->
         '[tts]\nlength_scale = 0.95\n',
         encoding="utf-8",
     )
-    from_toml = load_settings(config_path=str(cfg), environ={"API_SERVER_KEY": "k"})
+    from_toml = load_settings(config_path=str(cfg), environ={})
     assert from_toml.stt_model == "medium"
     assert from_toml.stt_language == "en"
     assert from_toml.tts_length_scale == 0.95
@@ -211,7 +208,6 @@ def test_stt_and_tts_extended_settings_defaults_and_overrides(tmp_path: Path) ->
     from_env = load_settings(
         config_path=str(cfg),
         environ={
-            "API_SERVER_KEY": "k",
             "STT_MODEL": "tiny",
             "STT_LANGUAGE": "de",
             "TTS_LENGTH_SCALE": "1.35",
@@ -240,7 +236,7 @@ def test_invalid_extended_settings_rejected(env_key: str, bad_value: str) -> Non
 
 
 def test_write_settings_toml_round_trip(tmp_path: Path) -> None:
-    from hermes_voice_satellite.config import load_toml_values, write_settings_toml
+    from ha_pi_voice_satellite.config import load_toml_values, write_settings_toml
 
     cfg = tmp_path / "satellite.toml"
     written = write_settings_toml(
@@ -248,7 +244,7 @@ def test_write_settings_toml_round_trip(tmp_path: Path) -> None:
         {
             "satellite": {"host": "192.0.2.42", "port": 6054},
             "stt": {"uri": "tcp://192.0.2.20:10300", "model": "base", "language": "en"},
-            "hermes": {"base_url": "http://192.0.2.30:8642/v1", "model": "hermes-custom"},
+            "pi": {"agent_url": "http://192.0.2.30:8091", "reply_language": "en"},
             "tts": {
                 "uri": "tcp://192.0.2.20:10200",
                 "voice": "en_US-lessac-medium",
@@ -266,14 +262,14 @@ def test_write_settings_toml_round_trip(tmp_path: Path) -> None:
             },
         },
     )
-    reloaded = load_settings(config_path=str(cfg), environ={"API_SERVER_KEY": "test-key"})
+    reloaded = load_settings(config_path=str(cfg), environ={})
     assert reloaded.satellite_host == written.satellite_host == "192.0.2.42"
     assert reloaded.satellite_port == 6054
     assert reloaded.stt_uri == "tcp://192.0.2.20:10300"
     assert reloaded.stt_model == "base"
     assert reloaded.stt_language == "en"
-    assert reloaded.hermes_base_url == "http://192.0.2.30:8642/v1"
-    assert reloaded.hermes_model == "hermes-custom"
+    assert reloaded.pi_agent_url == "http://192.0.2.30:8091"
+    assert reloaded.reply_language == "en"
     assert reloaded.tts_uri == "tcp://192.0.2.20:10200"
     assert reloaded.tts_voice == "en_US-lessac-medium"
     assert reloaded.tts_length_scale == 1.25
@@ -295,7 +291,7 @@ def test_write_settings_toml_round_trip(tmp_path: Path) -> None:
 
 
 def test_write_settings_toml_rejects_secrets_without_writing(tmp_path: Path) -> None:
-    from hermes_voice_satellite.config import write_settings_toml
+    from ha_pi_voice_satellite.config import write_settings_toml
 
     cfg = tmp_path / "satellite.toml"
     with pytest.raises(ConfigError) as exc_info:
@@ -303,7 +299,7 @@ def test_write_settings_toml_rejects_secrets_without_writing(tmp_path: Path) -> 
             cfg,
             {
                 "satellite": {"host": "192.0.2.10", "noise_psk": "secret-psk-leaked"},
-                "hermes": {"api_key": "secret-api-leaked"},
+                "pi": {"api_key": "secret-api-leaked"},
             },
         )
     assert "secret-psk-leaked" not in str(exc_info.value)
@@ -314,13 +310,13 @@ def test_write_settings_toml_rejects_secrets_without_writing(tmp_path: Path) -> 
 def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     import stat
 
-    from hermes_voice_satellite.config import read_secret_status, write_env_secrets
+    from ha_pi_voice_satellite.config import read_secret_status, write_env_secrets
 
     env_file = tmp_path / ".env"
     env_file.write_text("# existing comment\nUNRELATED_VAR=keep-me\n", encoding="utf-8")
 
     assert read_secret_status(env_file) == {
-        "API_SERVER_KEY": False,
+        "PI_API_KEY": False,
         "SATELLITE_NOISE_PSK": False,
         "STT_API_KEY": False,
         "TTS_API_KEY": False,
@@ -330,13 +326,12 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     write_env_secrets(
         env_file,
         {
-            "API_SERVER_KEY": "sk-secret-value-1",
             "SATELLITE_NOISE_PSK": "base64+psk/value==",
         },
     )
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
     assert read_secret_status(env_file) == {
-        "API_SERVER_KEY": True,
+        "PI_API_KEY": False,
         "SATELLITE_NOISE_PSK": True,
         "STT_API_KEY": False,
         "TTS_API_KEY": False,
@@ -347,7 +342,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     write_env_secrets(
         env_file,
         {
-            "API_SERVER_KEY": "sk-secret-value-2",
+            "STT_API_KEY": "sk-secret-value-2",
             "SATELLITE_NOISE_PSK": "",
         },
     )
@@ -355,13 +350,12 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     content = env_file.read_text(encoding="utf-8")
     assert "# existing comment" in content
     assert "UNRELATED_VAR=keep-me" in content
-    assert "API_SERVER_KEY=sk-secret-value-2" in content
+    assert "STT_API_KEY=sk-secret-value-2" in content
     assert "SATELLITE_NOISE_PSK=base64+psk/value==" in content
-    assert "sk-secret-value-1" not in content
 
     # Control characters are rejected without echoing the secret value.
     with pytest.raises(ConfigError) as exc_info:
-        write_env_secrets(env_file, {"API_SERVER_KEY": "bad-secret\nINJECTED=1"})
+        write_env_secrets(env_file, {"STT_API_KEY": "bad-secret\nINJECTED=1"})
     assert "bad-secret" not in str(exc_info.value)
 
 
@@ -373,43 +367,42 @@ def test_speech_api_keys_are_separate_and_hidden() -> None:
     assert "tts-secret" not in repr(settings)
 
 
-def test_ha_only_requires_token_without_requiring_hermes_key() -> None:
+def test_ha_only_requires_token() -> None:
     with pytest.raises(ConfigError, match="HASS_TOKEN"):
         load_settings(environ={"SATELLITE_HOST": "satellite", "HASS_ONLY": "true"})
     settings = load_settings(environ={"SATELLITE_HOST": "satellite", "HASS_ONLY": "true", "HASS_TOKEN": "token"})
     assert settings.ha_only
-    assert settings.hermes_api_key == ""
 
 
 def test_ha_keywords_and_system_prompt_round_trip(tmp_path: Path) -> None:
-    from hermes_voice_satellite.config import write_settings_toml
+    from ha_pi_voice_satellite.config import write_settings_toml
 
     cfg = tmp_path / "ha.toml"
     write_settings_toml(
         cfg,
         {
             "satellite": {"host": "192.0.2.1"},
-            "hermes": {"system_prompt": "Μίλα στα {language}."},
+            "pi": {"system_prompt": "Μίλα στα {language}."},
             "homeassistant": {"on_words": ["άναψε", "turn on"], "generic_words": "φως, lamp"},
         },
     )
-    settings = load_settings(config_path=str(cfg), environ={"API_SERVER_KEY": "k"})
+    settings = load_settings(config_path=str(cfg), environ={})
     assert settings.ha_on_words == ("άναψε", "turn on")
     assert settings.ha_generic_words == ("φως", "lamp")
     assert settings.ha_off_words is None
-    assert settings.hermes_system_prompt == "Μίλα στα {language}."
+    assert settings.system_prompt == "Μίλα στα {language}."
 
 
 def test_ha_keywords_and_prompt_default_to_unset() -> None:
     settings = load_settings(environ=_base_env())
     assert settings.ha_on_words is None
     assert settings.ha_generic_words is None
-    assert settings.hermes_system_prompt is None
+    assert settings.system_prompt is None
 
 
 @pytest.mark.parametrize("value", [5, ["ok", 3], {"a": 1}])
 def test_invalid_keyword_list_rejected(tmp_path: Path, value: object) -> None:
-    from hermes_voice_satellite.config import write_settings_toml
+    from ha_pi_voice_satellite.config import write_settings_toml
 
     cfg = tmp_path / "bad.toml"
     with pytest.raises(ConfigError):
@@ -419,12 +412,12 @@ def test_invalid_keyword_list_rejected(tmp_path: Path, value: object) -> None:
 
 def test_overlong_system_prompt_rejected() -> None:
     with pytest.raises(ConfigError):
-        load_settings(environ={**_base_env(), "HERMES_SYSTEM_PROMPT": "x" * 4001})
-    assert load_settings(environ={**_base_env(), "HERMES_SYSTEM_PROMPT": "  "}).hermes_system_prompt is None
+        load_settings(environ={**_base_env(), "PI_SYSTEM_PROMPT": "x" * 4001})
+    assert load_settings(environ={**_base_env(), "PI_SYSTEM_PROMPT": "  "}).system_prompt is None
 
 
 def test_env_reader_round_trips_escaped_secrets(tmp_path: Path) -> None:
-    from hermes_voice_satellite.config import read_env_values, write_env_secrets
+    from ha_pi_voice_satellite.config import read_env_values, write_env_secrets
 
     path = tmp_path / ".env"
     secret = 'a\\"$`b'

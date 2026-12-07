@@ -7,7 +7,7 @@ import struct
 
 import pytest
 
-from hermes_voice_satellite.audio import (
+from ha_pi_voice_satellite.audio import (
     MAX_AUDIO_SECONDS,
     PCM,
     align_pcm_bytes,

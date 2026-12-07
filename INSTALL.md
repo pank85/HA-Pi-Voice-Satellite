@@ -1,80 +1,79 @@
-# INSTALL.md — instructions for a Hermes agent
+# INSTALL.md — deployment notes for HA Pi Voice Satellite
 
-You are a Hermes agent asked to stand up `hermes-voice-satellite` on a machine.
-Follow the steps in order. Verify after each step; do not skip verification.
-Never print secrets (API keys, PSK, passwords) into logs or chat.
+This project is a self-contained ESPHome voice satellite with an embedded Pi
+conversation agent. Follow the steps in order and verify each one. Never print
+secrets (API keys, PSK, passwords) into logs or chat.
 
 ## 0. Understand the goal
 
-The service bridges an ESPHome voice satellite (Home Assistant Voice Preview
+The stack bridges an ESPHome voice satellite (Home Assistant Voice Preview
 Edition or similar) to:
 
-- a Wyoming STT server (faster-whisper / whisper)
-- the Hermes OpenAI-compatible HTTP API
-- a Wyoming TTS server (piper)
+- a Wyoming STT server (faster-whisper / whisper) or an OpenAI-compatible STT
+  endpoint
+- the embedded Pi agent (`pi-agent/`, Pi SDK with a durable on-disk session)
+- a Wyoming TTS server (piper) or an OpenAI-compatible TTS endpoint
 
-No Home Assistant is involved in the audio or conversation path.
+No Home Assistant is involved in the audio or conversation path. It is
+optional for the simple-command fast path and for HA-only mode.
 
 ## 1. Check the host
 
 Check Docker and Compose (`docker --version`, `docker compose version`). Collect
-from the user the satellite address and API encryption key; for Hermes mode,
-the Hermes API base URL and bearer key; for the optional Home Assistant fast
-path, its URL and long-lived token. Do not print secrets. A Python 3.11+ source
-install is an alternative, not a prerequisite for the Docker stack.
+from the user: the satellite address and API encryption key; a Pi model
+provider and model, plus its API key; STT/TTS addresses; and, for the optional
+Home Assistant fast path, its URL and long-lived token. Do not print secrets.
+
+A Python 3.11+ source install is an alternative, not a prerequisite for the
+Docker stack.
 
 ## 2. Start the unified stack
 
-    git clone <repo-url> hermes-voice-satellite
-    cd hermes-voice-satellite
+    git clone <repo-url> ha-pi-voice-satellite
+    cd ha-pi-voice-satellite
     docker compose -f deploy/docker-compose.yml up -d --build
     docker compose -f deploy/docker-compose.yml ps
 
-Compose builds the bridge and whisper images and starts the satellite bridge,
-web UI, Wyoming whisper and piper, and the Piper HTTP adapter. Model downloads
-can delay readiness on first start. The one-shot `init` service initializes the
-shared config volume only if the configuration does not already exist. Check
-service logs if a container fails to start.
+The one-shot `init` service initializes the shared config volume only when the
+configuration does not already exist. The `pi` service runs the embedded agent;
+the `app` service runs the satellite bridge, web UI and Piper HTTP adapter. The
+Compose file does not include Whisper, Piper or Home Assistant; point the app at
+those services or use HTTP speech endpoints.
 
-Open `http://127.0.0.1:8080/` on the Docker host. Configure the satellite,
-its API encryption key, and the Hermes URL and key in Settings. For HA-only mode,
-configure the Home Assistant URL and token and enable HA-only instead; no Hermes
-key is needed. HA-only still requires the satellite, STT and TTS, and supports
-only recognized direct commands, not general conversation. Secrets are write-only.
-After saving, restart the bridge and inspect its logs:
+Open `http://127.0.0.1:8080/` on the Docker host. Configure the satellite and
+its API encryption key on the Device page, speech providers on the Voice page,
+and the Pi agent URL, reply language, Pi provider/model/base URL, `PI_API_KEY`
+and optional web-search keys on Settings. For HA-only mode, configure the Home
+Assistant URL and token and enable HA-only; no Pi model is needed then, but the
+mode supports only recognized direct commands, not general conversation.
+Secrets are write-only. After saving, restart the affected services and inspect
+logs:
 
-    docker compose -f deploy/docker-compose.yml restart satellite
-    docker compose -f deploy/docker-compose.yml logs -f satellite
+    docker compose -f deploy/docker-compose.yml restart app pi
+    docker compose -f deploy/docker-compose.yml logs -f app pi
 
-The UI and bridge share `/config/satellite.toml` (non-secret settings) and
-`/config/.env` (secrets, mode `0600`) in a Docker volume. The bridge logs to
-Docker; its live status is unavailable in the UI. The bridge loads settings on
-startup; saving in the UI does not restart it. Never
-put secrets into TOML, Git, logs, or chat. Existing config is not overwritten
-by `init` on later starts.
+The UI and the services share `/config/satellite.toml` (non-secret settings)
+and `/config/.env` (secrets and Pi runtime settings, mode `0600`) in a Docker
+volume. Services load settings at startup; saving in the UI does not restart
+them. Never put secrets into TOML, Git, logs, or chat. Existing config is not
+overwritten by `init` on later starts.
 
-Within Compose, Wyoming endpoints are `tcp://whisper:10300` and
-`tcp://piper:10200`. Host ports 8080 (UI), 10300 (whisper), 10200 (piper),
-and 8093 (Piper HTTP) bind to loopback by default. From another machine use an
-SSH tunnel or deliberately secure any changed exposure. Piper HTTP provides
-`/healthz`, `/v1/models`, and `POST /v1/audio/speech` returning WAV.
-Inside a container, `127.0.0.1` refers to that container, not the Docker host.
-Use `host.docker.internal` for a service on the Docker host, or a reachable LAN
-address for another machine. Host services must listen on an interface reachable
-from Docker. Configure external speech endpoints in Settings if used. Set
-`UI_PORT`, `PIPER_PORT`, `WHISPER_PORT`, or `PIPER_HTTP_PORT` before Compose
-startup to change host ports; the internal service ports stay the same.
-The Compose UI status page does not reliably show bridge status or logs because
-the bridge writes to container output; use `docker compose ... logs satellite`.
+Host ports 8080 (UI), 8093 (Piper HTTP), 10300 (whisper) and 10200 (piper) are
+examples; bind them to loopback by default. From another machine use an SSH
+tunnel or deliberately secure any changed exposure. Inside a container,
+`127.0.0.1` refers to that container, not the Docker host. Use
+`host.docker.internal` for a service on the Docker host, or a reachable LAN
+address for another machine. Host services must listen on an interface
+reachable from Docker. Set `UI_PORT` or `PIPER_HTTP_PORT` before Compose startup
+to change host ports; internal service ports stay the same.
 
 ## 3. Verify firmware and a voice turn
 
 The device must expose `VOICE_ASSISTANT`, `API_AUDIO`, and `SPEAKER`; stock
 Voice PE firmware may lack `SPEAKER`. See `firmware/README.md` for building,
 flashing and recovery. An ESPHome firmware dashboard is optional, separate from
-the Compose stack, and is not required. Do not work around a
-missing speaker feature. The satellite's health check is only process liveness,
-not proof of a connection or working speech.
+the Compose stack, and not required. The satellite health check is only process
+liveness, not proof of a connection or working speech.
 
 Check the satellite logs for connection, then ask the human to trigger the wake
 word, speak a short sentence, and pause. Check for `turn_started`,
@@ -83,36 +82,38 @@ clean. No Home Assistant client may hold the device's single voice subscription.
 
 ## 4. Alternative: source installation
 
-Install Python 3.11+, then from the repository root:
+Install Python 3.11+ and Node with `node:sqlite`, then from the repository root:
 
     python3 -m venv .venv
     .venv/bin/pip install -e ".[test]"
+    npm ci --prefix pi-agent
     .venv/bin/python -m pytest -q
+    npm test --prefix pi-agent
     cp .env.example .env
     chmod 600 .env
     cp satellite.example.toml satellite.toml
 
-Configure reachable Wyoming STT/TTS and Hermes (or HA-only) endpoints in the
-TOML and put secrets only in `.env`. Verify firmware with exported
-`SATELLITE_HOST` and `SATELLITE_NOISE_PSK` using
-`.venv/bin/python scripts/check_satellite.py`. Then run:
+Configure reachable STT/TTS and Pi model settings in TOML/`.env`, and put
+secrets only in `.env`. Verify firmware with exported `SATELLITE_HOST` and
+`SATELLITE_NOISE_PSK` using `.venv/bin/python scripts/check_satellite.py`. Then:
 
     set -a; . ./.env; set +a
-    .venv/bin/hermes-voice-satellite --config satellite.toml
+    npm start --prefix pi-agent &
+    .venv/bin/ha-pi-voice-satellite --config satellite.toml
 
-For the optional source UI, run `.venv/bin/hermes-voice-satellite-ui --config
+For the optional source UI, run `.venv/bin/ha-pi-voice-satellite-ui --config
 satellite.toml --env-file .env`; it binds to loopback by default. Restart the
 source service after saving settings. For Voice PE firmware in this repository,
 set the output sample rate to 48000. See `README.md` for complete settings.
 
-## 5. Adopt the Hermes skill (optional)
+## 5. Optional agent skill
 
-The operational skill is in `skill/hermes-voice-satellite/`. Install it with
-`hermes skills install ./skill/hermes-voice-satellite` if supported, or copy it
-to `~/.hermes/skills/devops/` and verify it appears in a new session. Replace an
-older copy rather than merging it by hand.
+The operational skill is in `skill/ha-pi-voice-satellite/`. If your coding
+agent supports skills, install or copy that directory into its skills location
+and verify it appears in a new session. Replace an older copy rather than
+merging it by hand.
 
-## 7. Common problems
+## 6. Common problems
 
 - `UnsupportedDeviceError`: firmware lacks `VOICE_ASSISTANT | API_AUDIO | SPEAKER`.
 - `capture_invalid_audio / multi_channel_unsupported`: firmware sends more
@@ -123,5 +124,8 @@ older copy rather than merging it by hand.
   absolute schedule with a 100 ms prefill.
 - STT mishears Greek: check the whisper model; `small` is the sweet spot on a
   CPU-only host (medium is ~3x slower with marginal gain).
-- `pipeline_error ... stage: stt`: the STT container was restarting or
-  unreachable; check `docker logs whisper` and retry.
+- `pipeline_error ... stage: stt`: the STT service was restarting or
+  unreachable; check its logs and retry.
+- `pipeline_error ... stage: pi`: check `docker compose ... logs pi`; usually a
+  missing model, bad `PI_PROVIDER`/`PI_MODEL`, an invalid `PI_API_KEY`, or an
+  unreachable `PI_BASE_URL`.

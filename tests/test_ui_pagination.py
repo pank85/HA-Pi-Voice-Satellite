@@ -1,7 +1,7 @@
 import httpx
 
-from hermes_voice_satellite import ui
-from hermes_voice_satellite.device_control import DeviceControl
+from ha_pi_voice_satellite import ui
+from ha_pi_voice_satellite.device_control import DeviceControl
 
 
 async def test_device_pages_clamp_and_show_distinct_controls(tmp_path, monkeypatch):

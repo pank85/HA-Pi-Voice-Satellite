@@ -8,9 +8,10 @@ from unittest.mock import create_autospec
 
 import pytest
 
-from hermes_voice_satellite.audio import PCM
-from hermes_voice_satellite.pipeline import VOICE_STYLE_PROMPT, ConversationPipeline
-from hermes_voice_satellite.services import HermesChat, ServiceError, WyomingSTT, WyomingTTS
+from ha_pi_voice_satellite.audio import PCM
+from ha_pi_voice_satellite.pipeline import VOICE_STYLE_PROMPT, ConversationPipeline
+from ha_pi_voice_satellite.pi_client import PiChat
+from ha_pi_voice_satellite.services import ServiceError, WyomingSTT, WyomingTTS
 
 
 def _sample_pcm(value: int = 1000, samples: int = 160, rate: int = 16000) -> PCM:
@@ -100,7 +101,7 @@ async def test_pipeline_ordered_happy_path_and_greek_unicode() -> None:
 
 async def test_pipeline_with_real_adapter_autospecs() -> None:
     stt = create_autospec(WyomingSTT, instance=True, spec_set=True)
-    chat = create_autospec(HermesChat, instance=True, spec_set=True)
+    chat = create_autospec(PiChat, instance=True, spec_set=True)
     tts = create_autospec(WyomingTTS, instance=True, spec_set=True)
 
     input_pcm = _sample_pcm(1200, 320, 16000)
@@ -213,7 +214,7 @@ async def test_pipeline_rejects_non_pcm_input() -> None:
 
 
 def test_split_for_speech_keeps_sentences_and_respects_limit() -> None:
-    from hermes_voice_satellite.pipeline import split_for_speech
+    from ha_pi_voice_satellite.pipeline import split_for_speech
 
     text = "Πρώτη πρόταση. Δεύτερη πρόταση;\n\nΤρίτη πρόταση!"
     # Short sentences are merged into one natural chunk under the limit.
@@ -228,7 +229,7 @@ def test_split_for_speech_keeps_sentences_and_respects_limit() -> None:
 
 
 async def test_pipeline_streams_speech_chunks_to_on_audio() -> None:
-    from hermes_voice_satellite.pipeline import split_for_speech
+    from ha_pi_voice_satellite.pipeline import split_for_speech
 
     sentence = "Αυτή είναι μια αρκετά μεγάλη πρόταση για να γεμίσει το όριο του κομματιού. "
     reply = sentence * 6
@@ -246,7 +247,7 @@ async def test_pipeline_streams_speech_chunks_to_on_audio() -> None:
     result = await pipeline.respond(_sample_pcm(), on_audio=on_audio)
 
     assert result is None
-    from hermes_voice_satellite.pipeline import build_ack_text
+    from ha_pi_voice_satellite.pipeline import build_ack_text
 
     assert tts.calls == [build_ack_text("el"), *expected]
     assert played == [tts.result] * (len(expected) + 1)
@@ -266,7 +267,7 @@ async def test_pipeline_chunked_mode_propagates_tts_error() -> None:
 
 
 async def test_pipeline_marks_answer_for_tts_style() -> None:
-    from hermes_voice_satellite.pipeline import VOICE_STYLE_PROMPT
+    from ha_pi_voice_satellite.pipeline import VOICE_STYLE_PROMPT
 
     seen: list[str | None] = []
 
@@ -281,7 +282,7 @@ async def test_pipeline_marks_answer_for_tts_style() -> None:
 
 
 async def test_pipeline_voice_prompt_follows_configured_language() -> None:
-    from hermes_voice_satellite.pipeline import build_voice_style_prompt
+    from ha_pi_voice_satellite.pipeline import build_voice_style_prompt
 
     seen: list[str | None] = []
 

@@ -12,9 +12,9 @@ from typing import Any
 import httpx
 import pytest
 
-from hermes_voice_satellite.config import ConfigError, load_settings, write_settings_toml
-from hermes_voice_satellite.satellite import SatelliteState
-from hermes_voice_satellite.ui import (
+from ha_pi_voice_satellite.config import ConfigError, load_settings, write_settings_toml
+from ha_pi_voice_satellite.satellite import SatelliteState
+from ha_pi_voice_satellite.ui import (
     DEFAULT_UI_HOST,
     DEFAULT_UI_PORT,
     build_parser,
@@ -35,13 +35,16 @@ def _valid_form(**overrides: str) -> dict[str, str]:
         "tts_uri": "tcp://127.0.0.1:10200",
         "tts_voice": "el_GR-rapunzelina-medium",
         "tts_length_scale": "1.15",
-        "hermes_base_url": "http://127.0.0.1:8642/v1",
-        "hermes_model": "hermes-agent",
+        "pi_agent_url": "http://127.0.0.1:8091",
+        "reply_language": "el",
+        "pi_provider": "openai",
+        "pi_model": "gpt-test",
+        "pi_base_url": "https://model.example/v1",
         "output_sample_rate": "48000",
         "silence_seconds": "0.9",
         "speech_threshold": "600",
         "log_level": "INFO",
-        "api_server_key": "",
+        "pi_api_key": "",
         "satellite_noise_psk": "",
     }
     payload.update(overrides)
@@ -62,7 +65,7 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
     assert resp.status_code == 200
     assert resp.headers.get("cache-control") == "no-store"
     html = resp.text
-    for field_name in ("hermes_base_url", "hermes_model", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level", "api_server_key"):
+    for field_name in ("pi_agent_url", "reply_language", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level", "pi_api_key"):
         assert f'name="{field_name}"' in html
     assert 'action="/settings/general"' in html
 
@@ -80,7 +83,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         },
     )
 
-    api_secret = "sk-top-secret-hermes-key-98765"
+    api_secret = "sk-top-secret-pi-key-98765"
     psk_secret = "super+secret+noise+psk=="
 
     app = create_app(config_path=cfg_path, env_path=env_path)
@@ -101,7 +104,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
                 silence_seconds="1.2",
                 speech_threshold="750",
                 log_level="DEBUG",
-                api_server_key=api_secret,
+                pi_api_key=api_secret,
                 satellite_noise_psk=psk_secret,
             ),
         )
@@ -115,7 +118,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
 
         settings = load_settings(
             config_path=str(cfg_path),
-            environ={"API_SERVER_KEY": api_secret, "SATELLITE_NOISE_PSK": psk_secret},
+            environ={"PI_API_KEY": api_secret, "SATELLITE_NOISE_PSK": psk_secret},
         )
         assert settings.satellite_host == "192.0.2.77"
         assert settings.stt_model == "medium"
@@ -131,7 +134,10 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         # Verify .env has mode 0600 and stores the secrets.
         assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
         env_raw = env_path.read_text(encoding="utf-8")
-        assert f"API_SERVER_KEY={api_secret}" in env_raw
+        assert f"PI_API_KEY={api_secret}" in env_raw
+        assert "PI_PROVIDER=openai" in env_raw
+        assert "PI_MODEL=gpt-test" in env_raw
+        assert "PI_BASE_URL=https://model.example/v1" in env_raw
         assert f"SATELLITE_NOISE_PSK={psk_secret}" in env_raw
 
         # Verify HTML and JSON endpoints NEVER render secrets back.
@@ -152,7 +158,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         assert body["settings"]["stt"]["model"] == "medium"
         assert body["settings"]["tts"]["length_scale"] == 1.05
         assert body["secrets"] == {
-            "API_SERVER_KEY": True,
+            "PI_API_KEY": True,
             "SATELLITE_NOISE_PSK": True,
             "STT_API_KEY": False,
         "TTS_API_KEY": False,
@@ -162,11 +168,11 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         # Saving again with empty secret inputs must preserve existing secrets.
         second_post = await client.post(
             "/settings",
-            data=_valid_form(satellite_host="192.0.2.88", api_server_key="", satellite_noise_psk=""),
+            data=_valid_form(satellite_host="192.0.2.88", pi_api_key="", satellite_noise_psk=""),
         )
         assert second_post.status_code == 303
         env_after = env_path.read_text(encoding="utf-8")
-        assert f"API_SERVER_KEY={api_secret}" in env_after
+        assert f"PI_API_KEY={api_secret}" in env_after
         assert f"SATELLITE_NOISE_PSK={psk_secret}" in env_after
 
 
@@ -186,7 +192,7 @@ async def test_settings_post_validation_error_never_echoes_secrets(tmp_path: Pat
             "/settings",
             data=_valid_form(
                 stt_uri="ftp://127.0.0.1:10300",  # invalid scheme, must be tcp:// or http(s)://
-                api_server_key=leaked_api,
+                pi_api_key=leaked_api,
                 satellite_noise_psk=leaked_psk,
             ),
         )
@@ -211,7 +217,7 @@ async def test_settings_post_invalid_secret_control_char_aborts_before_toml_writ
     ) as client:
         resp = await client.post(
             "/settings",
-            data=_valid_form(api_server_key="bad-key\nEXTRA=1"),
+            data=_valid_form(pi_api_key="bad-key\nEXTRA=1"),
         )
 
     assert resp.status_code == 422
@@ -272,7 +278,7 @@ async def test_status_page_renders_session_prompt_and_response(tmp_path: Path) -
             [
                 json.dumps({"event": "turn_started", "state": "capturing"}),
                 json.dumps({"event": "stt_transcript", "stage": "stt", "text": "Τι ώρα είναι;"}),
-                json.dumps({"event": "hermes_response", "stage": "hermes", "text": "Είναι 18:30."}),
+                json.dumps({"event": "pi_response", "stage": "pi", "text": "Είναι 18:30."}),
                 json.dumps({"event": "playback_completed"}),
             ]
         )
@@ -303,8 +309,8 @@ def test_parse_session_turns_skips_noise_and_keeps_order() -> None:
         "not json",
         json.dumps({"event": "turn_started"}),
         json.dumps({"event": "stt_transcript", "text": "  γεια  "}),
-        json.dumps({"event": "hermes_response", "text": ""}),
-        json.dumps({"event": "hermes_response", "text": "γεια σου"}),
+        json.dumps({"event": "pi_response", "text": ""}),
+        json.dumps({"event": "pi_response", "text": "γεια σου"}),
         json.dumps({"event": "stt_transcript", "text": "τι κανεις"}),
         "{broken",
     ]
@@ -370,24 +376,24 @@ def test_ui_cli_defaults_to_loopback_host() -> None:
     assert seen == [("127.0.0.1", 9090)]
 
 
-async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monkeypatch) -> None:
-    from hermes_voice_satellite import ui as ui_module
+async def test_session_send_uses_pi_agent_and_logs(tmp_path: Path, monkeypatch) -> None:
+    from ha_pi_voice_satellite import ui as ui_module
 
     cfg_path = tmp_path / "satellite.toml"
     env_path = tmp_path / ".env"
     log_path = tmp_path / "satellite.log"
     write_settings_toml(
         cfg_path,
-        {"satellite": {"host": "192.0.2.1"}, "hermes": {"session_id": "voice-satellite"}},
+        {"satellite": {"host": "192.0.2.1"}, "pi": {"agent_url": "http://agent:8091"}},
     )
-    env_path.write_text("API_SERVER_KEY=test-api-key\n", encoding="utf-8")
+    env_path.write_text("PI_API_KEY=test-api-key\n", encoding="utf-8")
     log_path.write_text("", encoding="utf-8")
 
     calls: dict[str, Any] = {}
 
     class FakeChat:
-        def __init__(self, settings) -> None:
-            calls["session_id"] = settings.hermes_session_id
+        def __init__(self, base_url, timeout, http_client=None) -> None:
+            calls["base_url"] = base_url
 
         async def complete(self, text: str, *, system: str | None = None) -> str:
             calls["text"] = text
@@ -396,7 +402,7 @@ async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monke
         async def aclose(self) -> None:
             calls["closed"] = True
 
-    monkeypatch.setattr(ui_module, "HermesChat", FakeChat)
+    monkeypatch.setattr(ui_module, "PiChat", FakeChat)
 
     app = create_app(config_path=cfg_path, env_path=env_path, log_path=log_path)
     async with httpx.AsyncClient(
@@ -409,7 +415,7 @@ async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monke
 
     assert resp.status_code == 303
     assert blank.status_code == 303
-    assert calls == {"session_id": "voice-satellite", "text": "γεια σου", "closed": True}
+    assert calls == {"base_url": "http://agent:8091", "text": "γεια σου", "closed": True}
     turns = parse_session_turns(log_path.read_text(encoding="utf-8").splitlines())
     assert turns == [
         {"role": "user", "text": "γεια σου"},
@@ -418,7 +424,7 @@ async def test_session_send_shares_hermes_session_and_logs(tmp_path: Path, monke
 
 
 def test_piper_voice_urls_validate_names() -> None:
-    from hermes_voice_satellite.ui import piper_voice_urls
+    from ha_pi_voice_satellite.ui import piper_voice_urls
 
     assert piper_voice_urls("el_GR-joy-medium") == [
         "https://huggingface.co/rhasspy/piper-voices/resolve/main/el/el_GR/joy/medium/el_GR-joy-medium.onnx",
@@ -430,7 +436,7 @@ def test_piper_voice_urls_validate_names() -> None:
 
 
 async def test_voice_download_writes_files_atomically(tmp_path: Path) -> None:
-    from hermes_voice_satellite.ui import download_piper_voice, list_installed_voices
+    from ha_pi_voice_satellite.ui import download_piper_voice, list_installed_voices
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = b"onnx-bytes" if request.url.path.endswith(".onnx") else b"{}"
@@ -448,7 +454,7 @@ async def test_voice_download_writes_files_atomically(tmp_path: Path) -> None:
 
 
 async def test_voice_download_rejects_bad_name_before_writing(tmp_path: Path) -> None:
-    from hermes_voice_satellite.ui import download_piper_voice
+    from ha_pi_voice_satellite.ui import download_piper_voice
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as client:
         with pytest.raises(ConfigError):
@@ -457,7 +463,7 @@ async def test_voice_download_rejects_bad_name_before_writing(tmp_path: Path) ->
 
 
 async def test_voices_page_lists_and_download_route(tmp_path: Path, monkeypatch) -> None:
-    from hermes_voice_satellite import ui as ui_module
+    from ha_pi_voice_satellite import ui as ui_module
 
     (tmp_path / "el_GR-joy-medium.onnx").write_bytes(b"x")
     calls: list[str] = []
@@ -475,7 +481,7 @@ async def test_voices_page_lists_and_download_route(tmp_path: Path, monkeypatch)
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
-    env.write_text("API_SERVER_KEY=test-key\n", encoding="utf-8")
+    env.write_text("PI_API_KEY=test-key\n", encoding="utf-8")
 
     app = create_app(config_path=cfg, env_path=env, piper_voices_dir=tmp_path)
     async with httpx.AsyncClient(
@@ -495,7 +501,7 @@ async def test_voices_page_lists_and_download_route(tmp_path: Path, monkeypatch)
 
 
 async def test_voice_download_fails_cleanly_without_directory(tmp_path: Path) -> None:
-    from hermes_voice_satellite.ui import download_piper_voice
+    from ha_pi_voice_satellite.ui import download_piper_voice
 
     missing = tmp_path / "nope"
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))) as client:
@@ -522,8 +528,8 @@ async def test_speech_providers_and_separate_write_only_keys(tmp_path: Path) -> 
 
 
 async def test_local_voice_preview_is_generated_server_side(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hermes_voice_satellite.audio import PCM
-    import hermes_voice_satellite.ui as ui
+    from ha_pi_voice_satellite.audio import PCM
+    import ha_pi_voice_satellite.ui as ui
     voices = tmp_path / "voices"
     voices.mkdir()
     (voices / "en_US-lessac-medium.onnx").write_bytes(b"model")
@@ -546,7 +552,7 @@ async def test_local_voice_preview_is_generated_server_side(tmp_path: Path, monk
 
 
 async def test_partial_voice_download_is_not_installed_and_can_be_retried(tmp_path: Path) -> None:
-    from hermes_voice_satellite.ui import download_piper_voice, list_installed_voices
+    from ha_pi_voice_satellite.ui import download_piper_voice, list_installed_voices
     (tmp_path / "el_GR-joy-medium.onnx").write_bytes(b"existing")
     assert list_installed_voices(tmp_path) == []
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"{}"))) as client:
@@ -556,8 +562,8 @@ async def test_partial_voice_download_is_not_installed_and_can_be_retried(tmp_pa
 
 
 async def test_preview_bridge_overrides_only_default_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hermes_voice_satellite.audio import PCM
-    import hermes_voice_satellite.ui as ui
+    from ha_pi_voice_satellite.audio import PCM
+    import ha_pi_voice_satellite.ui as ui
     voices = tmp_path / "voices"
     voices.mkdir()
     (voices / "en_US-lessac-medium.onnx").write_bytes(b"model")
@@ -580,7 +586,7 @@ async def test_preview_bridge_overrides_only_default_endpoint(tmp_path: Path, mo
 
 
 async def test_partial_voice_is_offered_for_retry_when_catalog_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import hermes_voice_satellite.ui as ui
+    import ha_pi_voice_satellite.ui as ui
     voices = tmp_path / "voices"
     voices.mkdir()
     (voices / "en_US-lessac-medium.onnx").write_bytes(b"model")
@@ -622,22 +628,22 @@ async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     app = create_app(config_path=cfg, env_path=env)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings", data=_valid_form(ha_url="http://ha.example:8123", ha_only="true", ha_token="secret-ha-token", hermes_session_id="living-room"))
+        response = await client.post("/settings", data=_valid_form(ha_url="http://ha.example:8123", ha_only="true", ha_token="secret-ha-token", reply_language="en"))
         assert response.status_code == 303
         page = await client.get("/")
         device_page = await client.get("/device")
         assert 'name="ha_url"' in device_page.text
         assert 'name="ha_only"' in page.text
         assert 'name="ha_token"' in device_page.text
-        assert 'name="hermes_session_id"' in page.text
+        assert 'name="reply_language"' in page.text
         assert "secret-ha-token" not in page.text
-        assert "living-room" in page.text
+        assert "English" in page.text or "en" in page.text
     assert "secret-ha-token" not in cfg.read_text()
     assert "HASS_TOKEN=secret-ha-token" in env.read_text()
     settings = load_settings(str(cfg), environ={"HASS_TOKEN": "secret-ha-token"})
     assert settings.ha_only is True
     assert settings.ha_url == "http://ha.example:8123"
-    assert settings.hermes_session_id == "living-room"
+    assert settings.reply_language == "en"
 
 
 async def test_speech_presets_do_not_replace_container_endpoints_with_localhost(tmp_path: Path) -> None:
@@ -676,15 +682,15 @@ async def test_ha_only_save_requires_new_or_existing_token(tmp_path: Path, monke
 @pytest.mark.parametrize("scope,payload,location", [
     ("device", {"satellite_host": "192.0.2.44", "ha_token": ""}, "/device?saved=1"),
     ("voice", {"stt_language": "en", "tts_model": "model"}, "/voices?saved=1"),
-    ("general", {"hermes_session_id": "", "ha_only": "false"}, "/?saved=1"),
+    ("general", {"pi_agent_url": "http://agent:8091", "pi_provider": "openai", "ha_only": "false"}, "/?saved=1"),
 ])
 async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, payload: dict[str, str], location: str) -> None:
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"},
-                              "hermes": {"session_id": "existing"},
+                              "pi": {"agent_url": "http://existing:8091"},
                               "service": {"request_timeout": 90}})
-    env.write_text("HASS_TOKEN=existing-token\nAPI_SERVER_KEY=existing-key\n")
+    env.write_text("HASS_TOKEN=existing-token\nPI_API_KEY=existing-key\n")
     app = create_app(config_path=cfg, env_path=env, device_list=lambda _: [])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.post("/settings/" + scope, data={**payload, "log_level": "ERROR"} if scope != "general" else payload)
@@ -702,7 +708,8 @@ async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, pa
             assert values["stt"]["language"] == "en"
             assert values["tts"]["model"] == "model"
         if scope == "general":
-            assert values["hermes"]["session_id"] == ""
+            assert values["pi"]["agent_url"] == "http://agent:8091"
+            assert "PI_PROVIDER=openai" in env.read_text()
         assert "existing-token" in env.read_text()
 
 
@@ -716,7 +723,7 @@ async def test_scoped_errors_and_origin_protection(tmp_path: Path, scope: str, f
             forbidden = await client.post("/settings/" + scope, data={field: "invalid"}, headers=headers)
             assert forbidden.status_code == 403
             assert forbidden.headers["cache-control"] == "no-store"
-        response = await client.post("/settings/" + scope, data={field: "invalid", "api_server_key": "never-echo"})
+        response = await client.post("/settings/" + scope, data={field: "invalid", "pi_api_key": "never-echo"})
         assert response.status_code == 422
         assert "never-echo" not in response.text
         assert response.headers["cache-control"] == "no-store"
@@ -729,11 +736,11 @@ async def test_enhanced_mode_survives_validation_and_resubmission(tmp_path: Path
     monkeypatch.delenv("HASS_TOKEN", raising=False)
     app = create_app(config_path=cfg, env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings/general", data={"ha_only": "false", "hermes_session_id": "invalid session"})
+        response = await client.post("/settings/general", data={"ha_only": "false", "pi_agent_url": "not a url"})
         assert response.status_code == 422
         assert '<option value="false" selected>Enhanced</option>' in response.text
         assert '<option value="true" selected>' not in response.text
-        response = await client.post("/settings/general", data={"ha_only": "false", "hermes_session_id": "valid-session"})
+        response = await client.post("/settings/general", data={"ha_only": "false", "pi_agent_url": "http://agent:8091"})
         assert response.status_code == 303
         assert (await client.get("/api/settings")).json()["settings"]["homeassistant"]["only"] is False
 
@@ -759,7 +766,7 @@ async def test_scoped_mode_precedence_ignores_nonsecret_env_file(
         monkeypatch.setenv("HASS_ONLY", process_mode)
     app = create_app(config_path=cfg, env_path=env)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings/general", data={"hermes_model": "test-model"})
+        response = await client.post("/settings/general", data={"reply_language": "en"})
     assert response.status_code == expected
 
 
@@ -783,7 +790,7 @@ async def test_scoped_ha_only_requires_token_or_process_environment(tmp_path: Pa
 
 
 async def test_settings_page_renders_ha_keywords_and_prompt_fields(tmp_path: Path) -> None:
-    from hermes_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
+    from ha_pi_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
 
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
@@ -799,7 +806,7 @@ async def test_settings_page_renders_ha_keywords_and_prompt_fields(tmp_path: Pat
 
 
 async def test_saving_the_default_prompt_keeps_the_builtin(tmp_path: Path) -> None:
-    from hermes_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
+    from ha_pi_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
 
     cfg = tmp_path / "satellite.toml"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
@@ -809,13 +816,13 @@ async def test_saving_the_default_prompt_keeps_the_builtin(tmp_path: Path) -> No
     ) as client:
         response = await client.post("/settings/general", data={"system_prompt": VOICE_PROMPT_TEMPLATE})
     assert response.status_code == 303
-    settings = load_settings(str(cfg), environ={"API_SERVER_KEY": "k"})
-    assert settings.hermes_system_prompt is None
+    settings = load_settings(str(cfg), environ={"PI_API_KEY": "k"})
+    assert settings.system_prompt is None
     assert 'system_prompt = ""' in cfg.read_text(encoding="utf-8")
 
 
 async def test_saving_a_tweaked_prompt_stores_the_override(tmp_path: Path) -> None:
-    from hermes_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
+    from ha_pi_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
 
     cfg = tmp_path / "satellite.toml"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
@@ -827,8 +834,8 @@ async def test_saving_a_tweaked_prompt_stores_the_override(tmp_path: Path) -> No
         response = await client.post("/settings/general", data={"system_prompt": tweaked})
         assert response.status_code == 303
         page = await client.get("/")
-    settings = load_settings(str(cfg), environ={"API_SERVER_KEY": "k"})
-    assert settings.hermes_system_prompt == tweaked
+    settings = load_settings(str(cfg), environ={"PI_API_KEY": "k"})
+    assert settings.system_prompt == tweaked
     assert "(1-2 προτάσεις)" in page.text
 
 
@@ -852,18 +859,18 @@ async def test_general_settings_save_keywords_and_prompt(tmp_path: Path) -> None
         assert response.status_code == 303
         page = await client.get("/")
 
-    settings = load_settings(str(cfg), environ={"API_SERVER_KEY": "k"})
+    settings = load_settings(str(cfg), environ={"PI_API_KEY": "k"})
     assert settings.ha_on_words == ("φώτισε", "turn on")
     assert settings.ha_off_words == ()
     assert settings.ha_generic_words == ("φως", "lamp")
-    assert settings.hermes_system_prompt == "Μίλα στα {language} σε δύο προτάσεις."
+    assert settings.system_prompt == "Μίλα στα {language} σε δύο προτάσεις."
     assert "φώτισε, turn on" in page.text
     assert "Μίλα στα {language} σε δύο προτάσεις." in page.text
 
 
 async def test_refresh_ha_entities_button_updates_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hermes_voice_satellite import ha_cache
-    from hermes_voice_satellite.ha_fastpath import HAEntity
+    from ha_pi_voice_satellite import ha_cache
+    from ha_pi_voice_satellite.ha_fastpath import HAEntity
 
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
@@ -928,8 +935,8 @@ async def test_refresh_ha_entities_without_token_reports_missing(tmp_path: Path)
 
 
 async def test_refresh_ha_entities_failure_reports_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hermes_voice_satellite import ha_cache
-    from hermes_voice_satellite.services import ServiceError
+    from ha_pi_voice_satellite import ha_cache
+    from ha_pi_voice_satellite.services import ServiceError
 
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
@@ -1037,3 +1044,19 @@ def test_satellite_restarter_reports_a_dead_process(tmp_path: Path) -> None:
     message = satellite_restarter(pid_file)()
     assert message is not None
     assert "not running" in message
+
+
+async def test_pi_runtime_settings_can_be_cleared(tmp_path: Path) -> None:
+    from ha_pi_voice_satellite.config import read_env_values
+
+    cfg = tmp_path / "satellite.toml"
+    env = tmp_path / ".env"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    env.write_text("PI_PROVIDER=openai\nPI_MODEL=old-model\n", encoding="utf-8")
+    app = create_app(config_path=cfg, env_path=env)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/general", data={"pi_model": ""})
+    assert response.status_code == 303
+    values = read_env_values(env)
+    assert values["PI_MODEL"] == ""
+    assert values["PI_PROVIDER"] == "openai"

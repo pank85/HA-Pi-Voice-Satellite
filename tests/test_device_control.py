@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from aioesphomeapi import ButtonInfo, NumberInfo, SelectInfo, SelectState, SwitchInfo, SwitchState
 
-from hermes_voice_satellite import device_control
+from ha_pi_voice_satellite import device_control
 
 
 class FakeClient:

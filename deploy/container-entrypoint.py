@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from hermes_voice_satellite.config import _ALLOWED_SECRET_ENV_KEYS, read_env_values
+from ha_pi_voice_satellite.config import _ALLOWED_SECRET_ENV_KEYS, read_env_values
 
 DEFAULTS = {
     'CONFIG_PATH': '/config/satellite.toml',
@@ -57,7 +57,7 @@ def resolve_env(environ: dict[str, str]) -> dict[str, str]:
 def start_children(env: dict[str, str]) -> list[subprocess.Popen]:
     return [
         subprocess.Popen(
-            ['hermes-voice-satellite-ui', '--host', env['UI_HOST'], '--port', env['UI_PORT']],
+            ['ha-pi-voice-satellite-ui', '--host', env['UI_HOST'], '--port', env['UI_PORT']],
             env=env,
         ),
         subprocess.Popen(['piper-http'], env=env),
@@ -65,7 +65,7 @@ def start_children(env: dict[str, str]) -> list[subprocess.Popen]:
 
 
 def satellite_command(env: dict[str, str]) -> list[str]:
-    return ['hermes-voice-satellite', '--config', env['CONFIG_PATH']]
+    return ['ha-pi-voice-satellite', '--config', env['CONFIG_PATH']]
 
 
 def supervise_satellite(

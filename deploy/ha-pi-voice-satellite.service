@@ -6,9 +6,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=pank
-WorkingDirectory=/opt/hermes-voice-satellite
-EnvironmentFile=/opt/hermes-voice-satellite/.env
-ExecStart=/opt/hermes-voice-satellite/.venv/bin/hermes-voice-satellite --config /opt/hermes-voice-satellite/satellite.toml
+WorkingDirectory=/opt/ha-pi-voice-satellite
+EnvironmentFile=/opt/ha-pi-voice-satellite/.env
+ExecStart=/opt/ha-pi-voice-satellite/.venv/bin/ha-pi-voice-satellite --config /opt/ha-pi-voice-satellite/satellite.toml
 Restart=on-failure
 RestartSec=5
 # Graceful shutdown: the service handles SIGTERM and disconnects cleanly.

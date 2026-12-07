@@ -44,7 +44,6 @@ def create_app(
     voice = default_voice or os.environ.get("PIPER_VOICE", "el_GR-rapunzelina-medium")
     settings = Settings(
         satellite_host="127.0.0.1",
-        hermes_api_key="unused",
         tts_uri=uri,
         tts_voice=voice,
         output_sample_rate=22050,

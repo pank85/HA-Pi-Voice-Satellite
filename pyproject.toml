@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hermes-voice-satellite"
+name = "ha-pi-voice-satellite"
 version = "0.1.0"
-description = "Hermes Voice Satellite over ESPHome native API and local Wyoming STT/TTS"
+description = "Self-contained ESPHome voice satellite with an embedded Pi agent"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -27,15 +27,15 @@ test = [
 ]
 
 [project.scripts]
-hermes-voice-satellite = "hermes_voice_satellite.cli:main"
-hermes-voice-satellite-ui = "hermes_voice_satellite.ui:main"
-piper-http = "hermes_voice_satellite.piper_http:main"
+ha-pi-voice-satellite = "ha_pi_voice_satellite.cli:main"
+ha-pi-voice-satellite-ui = "ha_pi_voice_satellite.ui:main"
+piper-http = "ha_pi_voice_satellite.piper_http:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-hermes_voice_satellite = ["templates/*.html"]
+ha_pi_voice_satellite = ["templates/*.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

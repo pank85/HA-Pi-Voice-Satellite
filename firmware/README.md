@@ -1,7 +1,7 @@
 # Voice PE firmware
 
 Custom ESPHome firmware for the **Home Assistant Voice Preview Edition**
-(ESP32-S3) that exposes the device to `hermes-voice-satellite` directly over
+(ESP32-S3) that exposes the device to `ha-pi-voice-satellite` directly over
 the ESPHome native API, without Home Assistant in the loop.
 
 ## What this config changes vs. the official firmware

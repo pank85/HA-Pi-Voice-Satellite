@@ -1,19 +1,21 @@
 ---
-name: hermes-voice-satellite
-description: Use when setting up or debugging an ESPHome voice satellite (Voice PE) bridged to Hermes.
+name: ha-pi-voice-satellite
+description: Use when setting up or debugging an ESPHome voice satellite (Voice PE) bridged to an embedded Pi agent with durable sessions.
 ---
 
-# hermes-voice-satellite
+# ha-pi-voice-satellite
 
-Direct ESPHome-native-API voice bridge: satellite mic -> local RMS VAD -> Wyoming
-STT (whisper/faster-whisper) -> Hermes HTTP API -> Wyoming TTS (piper) ->
-satellite speaker. No Home Assistant in the audio or conversation loop.
+Direct ESPHome-native-API voice bridge: satellite mic -> local RMS VAD ->
+STT (Wyoming whisper or HTTP) -> optional HA fast path -> embedded Pi agent
+(`pi-agent/`) -> TTS (Wyoming piper or HTTP) -> satellite speaker. No
+Home Assistant in the audio or conversation loop.
 
 ## Layout of the repo
-- Service source: `src/hermes_voice_satellite/`; tests: `.venv/bin/python -m pytest`
+- Service source: `src/ha_pi_voice_satellite/`; tests: `.venv/bin/python -m pytest`
 - Firmware: `firmware/` with its own `.venv` (ESPHome) and a gitignored `secrets.yaml`
 - Stock firmware backup: `firmware/stock/`
-- Local STT/TTS containers: `deploy/docker-compose.yml`, `deploy/faster-whisper/Dockerfile`
+- Embedded agent: `pi-agent/` (Pi SDK, durable session files); tests: `npm test --prefix pi-agent`
+- Stack definition: `deploy/docker-compose.yml` (init, pi agent, app; no whisper/piper)
 - Agent-driven setup: `INSTALL.md`; human docs: `README.md`, `firmware/README.md`
 
 ## Device facts (ESPHome voice satellite)
@@ -71,8 +73,12 @@ satellite speaker. No Home Assistant in the audio or conversation loop.
   DAC work; spend no time on hardware after that.
 
 ## Service config gotchas
-- Secrets are env-only: `API_SERVER_KEY`, `SATELLITE_NOISE_PSK`,
-  `SATELLITE_PASSWORD`, `LITELLM_API_KEY`; TOML rejects them.
+- Secrets are env-only: `PI_API_KEY`, `SATELLITE_NOISE_PSK`,
+  `SATELLITE_PASSWORD`, `STT_API_KEY`, `TTS_API_KEY`, `HASS_TOKEN`,
+  `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `LITELLM_API_KEY`; TOML rejects them.
+- Pi model runtime keys are env-only too: `PI_PROVIDER`, `PI_MODEL`,
+  `PI_BASE_URL`; the UI writes them to `/config/.env`, which the Pi service
+  reads at startup via `ENV_FILE`.
 - HTTP STT/TTS (LiteLLM or any OpenAI-compatible proxy): the adapter follows
   the URI scheme - `tcp://` = Wyoming whisper/piper, `http(s)://` = HTTP audio
   (`/audio/transcriptions`, `/audio/speech`). Register model groups
@@ -100,7 +106,9 @@ satellite speaker. No Home Assistant in the audio or conversation loop.
   publish them on `127.0.0.1:<port>:<port>` or set `STT_URI`/`TTS_URI`
   explicitly. Do not put a personal LAN IP in docs or examples; use
   placeholders.
-- The Hermes API server returns 401 without the Bearer key (that is healthy).
+- The Pi agent has no authentication and binds to `127.0.0.1` by default
+  (`PI_HOST`/`PI_PORT`); keep it private. Model providers return 401 for a bad
+  `PI_API_KEY`.
 - Logs are JSON on stderr; `LOG_LEVEL=DEBUG` for detail.
 - Whisper/piper containers must be up; default Greek voice
   `el_GR-rapunzelina-medium`.
@@ -119,7 +127,7 @@ satellite speaker. No Home Assistant in the audio or conversation loop.
 ## Measuring latency
 Feed piper output back into whisper, then the chat client, timing each stage.
 On a 4-core CPU with no GPU: faster-whisper `small` ~2.7 s per short phrase,
-Hermes chat ~4-5 s, piper ~0.1 s. `medium` is ~7-8 s with no accuracy gain on
+Pi agent chat ~4-5 s, piper ~0.1 s. `medium` is ~7-8 s with no accuracy gain on
 short Greek commands -> do not upsize STT without a GPU. The model loads once
 at container start and stays in RAM while the container runs.
 

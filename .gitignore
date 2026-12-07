@@ -1,4 +1,6 @@
 .venv/
+node_modules/
+session.sqlite*
 __pycache__/
 *.pyc
 *.egg-info/

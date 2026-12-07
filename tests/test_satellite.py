@@ -26,10 +26,10 @@ from aioesphomeapi.model import (
     VoiceAssistantCapabilities,
 )
 
-from hermes_voice_satellite.audio import PCM, max_pcm_bytes
-from hermes_voice_satellite.config import Settings
-from hermes_voice_satellite.pipeline import ConversationPipeline
-from hermes_voice_satellite.satellite import (
+from ha_pi_voice_satellite.audio import PCM, max_pcm_bytes
+from ha_pi_voice_satellite.config import Settings
+from ha_pi_voice_satellite.pipeline import ConversationPipeline
+from ha_pi_voice_satellite.satellite import (
     LOGGER_NAME,
     PLAYBACK_CHUNK_BYTES,
     PLAYBACK_PACE_MARGIN,
@@ -40,7 +40,7 @@ from hermes_voice_satellite.satellite import (
     UnsupportedDeviceError,
     configure_logging,
 )
-from hermes_voice_satellite.services import ServiceError
+from ha_pi_voice_satellite.services import ServiceError
 
 
 def _make_settings(**overrides: Any) -> Settings:
@@ -49,7 +49,6 @@ def _make_settings(**overrides: Any) -> Settings:
         "satellite_port": 6053,
         "satellite_noise_psk": "secret-noise-psk-value",
         "satellite_password": "secret-device-password",
-        "hermes_api_key": "secret-hermes-api-key",
         "request_timeout": 5.0,
         "max_capture_seconds": 1.0,
         "silence_seconds": 0.1,
@@ -220,7 +219,7 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
     run_task = asyncio.create_task(service.run(stop_event))
     await harness.subscribed.wait()
 
-    port = await harness.handle_start("conv-1", 0, VoiceAssistantAudioSettings(), "hey_hermes")
+    port = await harness.handle_start("conv-1", 0, VoiceAssistantAudioSettings(), "hey_pi")
     assert port == 0
     assert service.state is SatelliteState.CAPTURING
 
@@ -280,7 +279,6 @@ async def test_ordered_happy_path_pcm_bytes_return_zero_and_sanitized_logs() -> 
     for forbidden in (
         "secret-noise-psk-value",
         "secret-device-password",
-        "secret-hermes-api-key",
     ):
         assert forbidden not in raw_logs
     # Session view: transcripts and replies are intentionally logged for the UI.
@@ -791,7 +789,7 @@ async def test_stage_error_recovery_without_reconnect() -> None:
             nonlocal fail_first
             if fail_first:
                 fail_first = False
-                raise ServiceError("Hermes HTTP request timed out", stage="hermes")
+                raise ServiceError("Pi agent request timed out", stage="pi")
             return PCM(audio=_pcm_bytes(1500, 0.02), rate=16000)
 
     service = SatelliteService(
@@ -805,7 +803,7 @@ async def test_stage_error_recovery_without_reconnect() -> None:
     run_task = asyncio.create_task(service.run(stop_event))
     await harness.subscribed.wait()
 
-    # Turn 1 fails in Hermes stage. The service immediately starts listening
+    # Turn 1 fails in the Pi agent stage. The service immediately starts listening
     # again, so new capture events may already follow the error - assert the
     # error/run-end pair itself instead of fixed tail positions.
     assert await harness.handle_start("t1", 0, VoiceAssistantAudioSettings(), None) == 0
@@ -816,7 +814,7 @@ async def test_stage_error_recovery_without_reconnect() -> None:
     error_pos = harness.events.index(
         (
             VoiceAssistantEventType.VOICE_ASSISTANT_ERROR,
-            {"code": "hermes-failed", "message": "hermes stage failed"},
+            {"code": "pi-failed", "message": "pi stage failed"},
         )
     )
     assert harness.events[error_pos + 1] == (

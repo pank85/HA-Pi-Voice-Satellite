@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check whether an ESPHome satellite advertises the native features
-hermes-voice-satellite needs.
+ha-pi-voice-satellite needs.
 
 Usage:
     SATELLITE_HOST=192.0.2.10 SATELLITE_NOISE_PSK='<base64 psk>' \

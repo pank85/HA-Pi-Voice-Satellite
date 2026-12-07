@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from hermes_voice_satellite.ha_fastpath import (
+from ha_pi_voice_satellite.ha_fastpath import (
     HACommand,
     HAEntity,
     HAFastPath,
@@ -15,7 +15,7 @@ from hermes_voice_satellite.ha_fastpath import (
     parse_ha_command,
     resolve_entity,
 )
-from hermes_voice_satellite.services import ServiceError
+from ha_pi_voice_satellite.services import ServiceError
 
 STATES = [
     {"entity_id": "light.spot_bouda", "attributes": {"friendly_name": "Σποτ Βούδας"}},
@@ -302,7 +302,7 @@ async def test_fetch_entity_aliases_parses_registry(monkeypatch):
         connect_kwargs.update(kwargs)
         return socket
 
-    monkeypatch.setattr("hermes_voice_satellite.ha_fastpath.websockets.connect", fake_connect)
+    monkeypatch.setattr("ha_pi_voice_satellite.ha_fastpath.websockets.connect", fake_connect)
     aliases = await fetch_entity_aliases("http://ha.local:8123/", "tok")
     assert aliases == {"light.a": ("σποτ",)}
     # The registry payload can exceed the websockets 1 MiB default.
@@ -316,7 +316,7 @@ async def test_fetch_entity_aliases_degrades_on_auth_failure(monkeypatch):
     socket = _FakeSocket(
         [json.dumps({"type": "auth_required"}), json.dumps({"type": "auth_invalid"})]
     )
-    monkeypatch.setattr("hermes_voice_satellite.ha_fastpath.websockets.connect", lambda *a, **k: socket)
+    monkeypatch.setattr("ha_pi_voice_satellite.ha_fastpath.websockets.connect", lambda *a, **k: socket)
     assert await fetch_entity_aliases("http://ha.local:8123", "bad") == {}
 
 

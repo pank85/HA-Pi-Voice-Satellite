@@ -1,4 +1,4 @@
-"""Small FastAPI web UI for configuring Hermes Voice Satellite and inspecting status."""
+"""Small FastAPI web UI for configuring HA Pi Voice Satellite and inspecting status."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import __version__
 from .config import (
+    RUNTIME_ENV_KEYS,
     SUPPORTED_SAMPLE_RATES,
     ConfigError,
     Settings,
@@ -33,7 +34,9 @@ from .config import (
     load_toml_values,
     read_secret_status,
     read_env_values,
-    validate_env_secrets,
+    validate_env_values,
+    validate_env_values,
+    write_env_runtime,
     write_env_secrets,
     write_settings_toml,
 )
@@ -41,7 +44,8 @@ from .device_control import list_device_controls, set_device_control
 from .ha_cache import HAEntityCache, cache_path_for_config, read_cache_status
 from .ha_fastpath import fetch_entity_aliases
 from .pipeline import VOICE_PROMPT_TEMPLATE
-from .services import HermesChat, ServiceError, WyomingTTS, _encode_wav
+from .services import ServiceError, WyomingTTS, _encode_wav
+from .pi_client import PiChat
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 
 DEFAULT_UI_HOST = "127.0.0.1"
@@ -156,7 +160,7 @@ def parse_session_turns(log_lines: Sequence[str]) -> list[dict[str, str]]:
         event = payload.get("event")
         if event in ("stt_transcript", "ui_prompt"):
             turns.append({"role": "user", "text": text.strip()})
-        elif event in ("hermes_response", "ui_response"):
+        elif event in ("pi_response", "ui_response"):
             turns.append({"role": "assistant", "text": text.strip()})
     return turns
 
@@ -168,7 +172,7 @@ def append_session_log(log_path: Path | None, event: str, text: str) -> None:
     entry = {
         "timestamp": datetime.now(UTC).isoformat(),
         "level": "INFO",
-        "logger": "hermes_voice_satellite.ui",
+        "logger": "ha_pi_voice_satellite.ui",
         "event": event,
         "text": text,
     }
@@ -413,7 +417,7 @@ def create_app(
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
     ring_handler = _ensure_ring_handler()
 
-    app = FastAPI(title="Hermes Voice Satellite UI", version=__version__)
+    app = FastAPI(title="HA Pi Voice Satellite UI", version=__version__)
     sample_rates = sorted(SUPPORTED_SAMPLE_RATES)
     valid_states = [member.value for member in SatelliteState]
 
@@ -484,8 +488,8 @@ def create_app(
         cache_status = read_cache_status(cache_path_for_config(config_file))
         # Show the effective prompt: the stored override, or the built-in default
         # so it can be inspected and tweaked instead of retyped from memory.
-        view_values["hermes"]["system_prompt"] = (
-            view_values["hermes"].get("system_prompt") or VOICE_PROMPT_TEMPLATE
+        view_values["pi"]["system_prompt"] = (
+            view_values["pi"].get("system_prompt") or VOICE_PROMPT_TEMPLATE
         )
         context = {
             "active_page": "settings",
@@ -493,6 +497,7 @@ def create_app(
             "sample_rates": sample_rates,
             "log_levels": LOG_LEVEL_CHOICES,
             "secret_status": _secret_status(),
+            "pi_runtime": {key: read_env_values(env_file).get(key, "") for key in RUNTIME_ENV_KEYS},
             "config_path": str(config_file),
             "env_path": str(env_file),
             "saved": saved,
@@ -599,9 +604,7 @@ def create_app(
         tts_voice: str = Form(""),
         tts_model: str = Form(""),
         tts_length_scale: str = Form(""),
-        hermes_base_url: str = Form(""),
-        hermes_model: str = Form(""),
-        hermes_session_id: str | None = Form(None),
+        pi_agent_url: str | None = Form(None),
         ha_url: str | None = Form(None),
         ha_only: str | None = Form(None),
         ha_on_words: str | None = Form(None),
@@ -616,7 +619,10 @@ def create_app(
         silence_seconds: str = Form(""),
         speech_threshold: str = Form(""),
         log_level: str = Form(""),
-        api_server_key: str = Form(""),
+        pi_provider: str | None = Form(None),
+        pi_model: str | None = Form(None),
+        pi_base_url: str | None = Form(None),
+        pi_api_key: str = Form(""),
         satellite_noise_psk: str = Form(""),
         stt_api_key: str = Form(""),
         tts_api_key: str = Form(""),
@@ -633,15 +639,13 @@ def create_app(
                 "model": stt_model,
                 "language": stt_language,
             },
-            "hermes": {
-                "base_url": hermes_base_url,
-                "model": hermes_model,
-                "session_id": hermes_session_id if hermes_session_id is not None else base_values["hermes"].get("session_id", ""),
-                "reply_language": reply_language or base_values["hermes"].get("reply_language", "el"),
+            "pi": {
+                "agent_url": pi_agent_url if pi_agent_url is not None else base_values["pi"].get("agent_url", ""),
+                "reply_language": reply_language or base_values["pi"].get("reply_language", "el"),
                 "system_prompt": _prompt_override(
                     system_prompt
                     if system_prompt is not None
-                    else base_values["hermes"].get("system_prompt", "")
+                    else base_values["pi"].get("system_prompt", "")
                 ),
             },
             "tts": {
@@ -668,8 +672,18 @@ def create_app(
             },
         }
 
+        runtime_updates = {
+            key: value
+            for key, value in {
+                "PI_PROVIDER": pi_provider,
+                "PI_MODEL": pi_model,
+                "PI_BASE_URL": pi_base_url,
+            }.items()
+            if value is not None
+        }
+
         secret_updates = {
-            "API_SERVER_KEY": api_server_key,
+            "PI_API_KEY": pi_api_key,
             "SATELLITE_NOISE_PSK": satellite_noise_psk,
             "STT_API_KEY": stt_api_key,
             "TTS_API_KEY": tts_api_key,
@@ -677,12 +691,14 @@ def create_app(
         }
 
         try:
-            validate_env_secrets(secret_updates)
+            validate_env_values(secret_updates)
+            validate_env_values(runtime_updates)
             effective_token = ha_token.strip() or read_env_values(env_file).get("HASS_TOKEN", "").strip() or os.environ.get("HASS_TOKEN", "").strip()
             if str(candidate["homeassistant"]["only"]).lower() in ("true", "1", "yes", "on") and not effective_token:
                 raise ConfigError("HASS_TOKEN is required in Home Assistant-only mode")
             write_settings_toml(config_file, candidate)
             write_env_secrets(env_file, secret_updates)
+            write_env_runtime(env_file, runtime_updates)
         except ConfigError as exc:
             return _render_settings(
                 request,
@@ -793,10 +809,10 @@ def create_app(
                       "stt_language": ("stt", "language"), "tts_uri": ("tts", "uri"),
                       "tts_voice": ("tts", "voice"), "tts_model": ("tts", "model"),
                       "tts_length_scale": ("tts", "length_scale")},
-            "general": {"hermes_base_url": ("hermes", "base_url"), "hermes_model": ("hermes", "model"),
-                        "hermes_session_id": ("hermes", "session_id"), "ha_only": ("homeassistant", "only"),
-                        "reply_language": ("hermes", "reply_language"),
-                        "system_prompt": ("hermes", "system_prompt"),
+            "general": {"pi_agent_url": ("pi", "agent_url"),
+                        "ha_only": ("homeassistant", "only"),
+                        "reply_language": ("pi", "reply_language"),
+                        "system_prompt": ("pi", "system_prompt"),
                         "on_words": ("homeassistant", "on_words"),
                         "off_words": ("homeassistant", "off_words"),
                         "open_words": ("homeassistant", "open_words"),
@@ -808,7 +824,9 @@ def create_app(
         }
         secrets = {"device": {"satellite_noise_psk": "SATELLITE_NOISE_PSK", "ha_token": "HASS_TOKEN"},
                    "voice": {"stt_api_key": "STT_API_KEY", "tts_api_key": "TTS_API_KEY"},
-                   "general": {"api_server_key": "API_SERVER_KEY"}}
+                   "general": {"pi_api_key": "PI_API_KEY",
+                               "tavily_api_key": "TAVILY_API_KEY",
+                               "brave_search_api_key": "BRAVE_SEARCH_API_KEY"}}
         if scope not in fields:
             return Response(status_code=404, headers=_NO_STORE_HEADERS)
         form = await request.form()
@@ -817,15 +835,19 @@ def create_app(
             if name in form and isinstance(form[name], str):
                 values[section][key] = form[name]
         if scope == "general":
-            values["hermes"]["system_prompt"] = _prompt_override(
-                values["hermes"].get("system_prompt")
+            values["pi"]["system_prompt"] = _prompt_override(
+                values["pi"].get("system_prompt")
             )
+        runtime = {"general": {"pi_provider": "PI_PROVIDER", "pi_model": "PI_MODEL", "pi_base_url": "PI_BASE_URL"}}
         updates = {key: form[name] for name, key in secrets[scope].items()
                    if name in form and isinstance(form[name], str)}
+        runtime_updates = {key: form[name] for name, key in runtime.get(scope, {}).items()
+                           if name in form and isinstance(form[name], str)}
         try:
             if load_error:
                 raise ConfigError(load_error)
-            validate_env_secrets(updates)
+            validate_env_values(updates)
+            validate_env_values(runtime_updates)
             # The satellite entrypoint loads only secrets from the env file.
             file_secrets = read_env_values(env_file)
             token = file_secrets.get("HASS_TOKEN", os.environ.get("HASS_TOKEN", ""))
@@ -835,6 +857,7 @@ def create_app(
                 raise ConfigError("HASS_TOKEN is required in Home Assistant-only mode")
             write_settings_toml(config_file, values)
             write_env_secrets(env_file, updates)
+            write_env_runtime(env_file, runtime_updates)
         except ConfigError as exc:
             if scope == "device":
                 return await _render_device(request, values=values, error=str(exc), status_code=422)
@@ -853,9 +876,9 @@ def create_app(
         uri = str(values["tts"]["uri"])
         if not uri.startswith("tcp://"):
             return Response("Local Piper is not selected", status_code=400, headers=_NO_STORE_HEADERS)
-        if uri == Settings(satellite_host="localhost", hermes_api_key="").tts_uri:
+        if uri == Settings(satellite_host="localhost").tts_uri:
             uri = os.environ.get("PIPER_PREVIEW_URI", uri)
-        settings = Settings(satellite_host="localhost", hermes_api_key="", tts_uri=uri)
+        settings = Settings(satellite_host="localhost", tts_uri=uri)
         try:
             audio = await WyomingTTS(settings).synthesize_raw("Hello, this is a voice preview.", voice=voice)
         except ServiceError:
@@ -906,11 +929,11 @@ def create_app(
             return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
 
         append_session_log(resolved_log_path, "ui_prompt", message)
-        chat = HermesChat(settings)
+        chat = PiChat(settings.pi_agent_url, settings.request_timeout)
         try:
             reply = await chat.complete(message)
         except ServiceError as exc:
-            append_session_log(resolved_log_path, "ui_error", f"Hermes error: {exc}")
+            append_session_log(resolved_log_path, "ui_error", f"Agent error: {exc}")
             return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
         finally:
             await chat.aclose()
@@ -992,8 +1015,8 @@ def build_parser(environ: Mapping[str, str] | None = None) -> argparse.ArgumentP
         default_port = int(raw_port.strip())
 
     parser = argparse.ArgumentParser(
-        prog="hermes-voice-satellite-ui",
-        description="Run the local configuration and status web UI for Hermes Voice Satellite.",
+        prog="ha-pi-voice-satellite-ui",
+        description="Run the local configuration and status web UI for HA Pi Voice Satellite.",
     )
     parser.add_argument(
         "--host",
@@ -1045,7 +1068,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     runner: Callable[[FastAPI, str, int], Any] | None = None,
 ) -> int:
-    """CLI entrypoint for running the Hermes Voice Satellite web UI."""
+    """CLI entrypoint for running the HA Pi Voice Satellite web UI."""
     parser = build_parser(environ=environ)
     try:
         args = parser.parse_args(list(argv) if argv is not None else None)

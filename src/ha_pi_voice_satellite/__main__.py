@@ -1,4 +1,4 @@
-"""Module entrypoint for `python -m hermes_voice_satellite`."""
+"""Module entrypoint for `python -m ha_pi_voice_satellite`."""
 
 from __future__ import annotations
 

@@ -1,6 +1,10 @@
 .git
 .gitignore
 .venv
+node_modules
+**/node_modules
+*.sqlite
+*.sqlite-*
 .pytest_cache
 .orchestration
 .ai

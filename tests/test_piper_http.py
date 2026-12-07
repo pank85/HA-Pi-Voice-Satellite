@@ -2,9 +2,9 @@ import asyncio
 
 import httpx
 
-from hermes_voice_satellite.audio import PCM
-from hermes_voice_satellite.piper_http import create_app
-from hermes_voice_satellite.services import WyomingTTS
+from ha_pi_voice_satellite.audio import PCM
+from ha_pi_voice_satellite.piper_http import create_app
+from ha_pi_voice_satellite.services import WyomingTTS
 
 
 def _run(coro_factory):

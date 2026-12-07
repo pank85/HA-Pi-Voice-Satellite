@@ -8,12 +8,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hermes_voice_satellite.ha_cache import (
+from ha_pi_voice_satellite.ha_cache import (
     HAEntityCache,
     cache_path_for_config,
     read_cache_status,
 )
-from hermes_voice_satellite.services import ServiceError
+from ha_pi_voice_satellite.services import ServiceError
 
 STATES = [{"entity_id": "light.spot", "attributes": {"friendly_name": "Σποτ"}}]
 

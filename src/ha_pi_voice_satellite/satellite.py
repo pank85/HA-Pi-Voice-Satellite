@@ -39,7 +39,7 @@ from .config import Settings
 from .pipeline import AudioCallback, StageCallback
 from .services import ServiceError
 
-LOGGER_NAME = "hermes_voice_satellite"
+LOGGER_NAME = "ha_pi_voice_satellite"
 _LOGGER = logging.getLogger(LOGGER_NAME)
 
 DEFAULT_FRAME_SIZE = DEFAULT_SAMPLE_WIDTH * DEFAULT_CHANNELS
@@ -122,7 +122,7 @@ class JsonLogFormatter(logging.Formatter):
 
 
 def configure_logging(level: str = "INFO", *, stream: TextIO | None = None) -> logging.Logger:
-    """Configure sanitized JSON logging for the hermes_voice_satellite logger hierarchy."""
+    """Configure sanitized JSON logging for the ha_pi_voice_satellite logger hierarchy."""
     logger = logging.getLogger(LOGGER_NAME)
     logger.setLevel(getattr(logging, level.upper(), logging.INFO))
     logger.propagate = False
@@ -254,7 +254,7 @@ class SatelliteService:
                 port=self._settings.satellite_port,
                 password=self._settings.satellite_password,
                 noise_psk=self._settings.satellite_noise_psk,
-                client_info="hermes-voice-satellite",
+                client_info="ha-pi-voice-satellite",
             )
         try:
             sig = inspect.signature(self._client_factory)
@@ -1024,7 +1024,7 @@ class SatelliteService:
                     {"text": payload or ""},
                 )
             elif stage == "intent_start":
-                current_stage = "hermes"
+                current_stage = "pi"
                 self._send_event(
                     gen,
                     turn_id,
@@ -1032,12 +1032,12 @@ class SatelliteService:
                     None,
                 )
             elif stage == "intent_end":
-                current_stage = "hermes"
+                current_stage = "pi"
                 log_event(
                     _LOGGER,
                     logging.INFO,
-                    "hermes_response",
-                    stage="hermes",
+                    "pi_response",
+                    stage="pi",
                     text=payload or "",
                 )
                 self._send_event(

@@ -1,4 +1,4 @@
-"""Async local Wyoming STT/TTS and Hermes OpenAI-compatible chat adapters."""
+"""Async local Wyoming STT/TTS and cloud STT/TTS adapters."""
 
 from __future__ import annotations
 
@@ -67,20 +67,6 @@ def _validate_timeout(timeout: float) -> float:
 
 def _is_valid_positive_int(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and value > 0
-
-
-def _build_chat_completions_url(base_url: str) -> str:
-    parts = urlsplit(base_url.strip())
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise ServiceError("Invalid Hermes base URL", stage="hermes")
-    if parts.username is not None or parts.password is not None:
-        raise ServiceError("Hermes base URL must not contain embedded credentials", stage="hermes")
-    if parts.query or parts.fragment:
-        raise ServiceError("Hermes base URL must not contain query or fragment", stage="hermes")
-    path = parts.path.rstrip("/")
-    if not path.endswith("/chat/completions"):
-        path = f"{path}/chat/completions"
-    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
 async def _close_wyoming_client(client: AsyncClient) -> None:
@@ -177,151 +163,6 @@ class WyomingSTT:
         if len(text) > MAX_TEXT_CHARS:
             raise ServiceError("Wyoming STT transcript exceeded maximum allowed length", stage="stt")
         return text
-
-
-class HermesChat:
-    """Stateless OpenAI-compatible HTTP chat completions client for Hermes."""
-
-    def __init__(
-        self,
-        settings: Settings,
-        http_client: httpx.AsyncClient | None = None,
-    ) -> None:
-        timeout = _validate_timeout(settings.request_timeout)
-        self._settings = settings
-        self._url = _build_chat_completions_url(settings.hermes_base_url)
-        self._owns_client = http_client is None
-        self._closed = False
-        self._client = (
-            http_client
-            if http_client is not None
-            else httpx.AsyncClient(
-                timeout=httpx.Timeout(timeout),
-                follow_redirects=False,
-            )
-        )
-
-    async def aclose(self) -> None:
-        """Close the internally owned HTTP client; caller-owned clients are untouched."""
-        if self._owns_client and not self._closed:
-            self._closed = True
-            await self._client.aclose()
-
-    async def __aenter__(self) -> HermesChat:
-        return self
-
-    async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
-        await self.aclose()
-
-    async def complete(self, text: str, *, system: str | None = None) -> str:
-        """Send a user message to Hermes and return non-empty reply text.
-
-        ``system`` prepends a system message for this request only (the
-        satellite uses it to ask for short, speakable answers).
-        """
-        if not isinstance(text, str):
-            raise TypeError("text must be a string")
-        prompt = text.strip()
-        if not prompt:
-            raise ServiceError("Hermes prompt text must not be empty", stage="hermes")
-        if len(prompt) > MAX_TEXT_CHARS:
-            raise ServiceError("Hermes prompt text exceeds maximum allowed length", stage="hermes")
-        if self._closed:
-            raise ServiceError("Hermes HTTP client is closed", stage="hermes")
-
-        headers = {
-            "Authorization": f"Bearer {self._settings.hermes_api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-        if self._settings.hermes_session_id:
-            # Continue the same Hermes session across turns (and across the UI).
-            headers["X-Hermes-Session-Id"] = self._settings.hermes_session_id
-        messages: list[dict[str, str]] = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-        payload = {
-            "model": self._settings.hermes_model,
-            "messages": messages,
-            "stream": False,
-        }
-
-        try:
-            async with asyncio.timeout(self._settings.request_timeout):
-                async with self._client.stream(
-                    "POST",
-                    self._url,
-                    headers=headers,
-                    json=payload,
-                    follow_redirects=False,
-                    timeout=httpx.Timeout(self._settings.request_timeout),
-                ) as response:
-                    if response.status_code != 200:
-                        raise ServiceError(
-                            f"Hermes HTTP request failed with status {response.status_code}",
-                            stage="hermes",
-                            status_code=response.status_code,
-                        )
-                    raw_body = await self._read_bounded_body(response)
-        except asyncio.CancelledError:
-            raise
-        except (TimeoutError, httpx.TimeoutException):
-            raise ServiceError("Hermes HTTP request timed out", stage="hermes") from None
-        except ServiceError:
-            raise
-        except httpx.HTTPError:
-            raise ServiceError("Hermes HTTP request failed", stage="hermes") from None
-
-        return self._parse_completion_body(raw_body)
-
-    @staticmethod
-    async def _read_bounded_body(response: httpx.Response) -> bytes:
-        content_length = response.headers.get("content-length")
-        if content_length is not None:
-            try:
-                declared_length = int(content_length)
-            except ValueError:
-                declared_length = -1
-            if declared_length > MAX_HTTP_RESPONSE_BYTES:
-                raise ServiceError("Hermes response exceeded maximum allowed size", stage="hermes")
-
-        chunks: list[bytes] = []
-        total_bytes = 0
-        async for chunk in response.aiter_bytes():
-            total_bytes += len(chunk)
-            if total_bytes > MAX_HTTP_RESPONSE_BYTES:
-                raise ServiceError("Hermes response exceeded maximum allowed size", stage="hermes")
-            chunks.append(chunk)
-        return b"".join(chunks)
-
-    @staticmethod
-    def _parse_completion_body(raw_body: bytes) -> str:
-        try:
-            decoded = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ServiceError("Hermes returned invalid JSON response", stage="hermes") from None
-
-        if not isinstance(decoded, dict):
-            raise ServiceError("Hermes returned malformed completion payload", stage="hermes")
-        choices = decoded.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ServiceError("Hermes returned no completion choices", stage="hermes")
-        first_choice = choices[0]
-        if not isinstance(first_choice, dict):
-            raise ServiceError("Hermes returned malformed completion choice", stage="hermes")
-        message = first_choice.get("message")
-        if not isinstance(message, dict):
-            raise ServiceError("Hermes returned malformed completion message", stage="hermes")
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise ServiceError("Hermes returned non-textual completion content", stage="hermes")
-        reply = content.strip()
-        if not reply:
-            raise ServiceError("Hermes returned empty completion content", stage="hermes")
-        if len(reply) > MAX_CHAT_OUTPUT_CHARS:
-            raise ServiceError("Hermes completion exceeded maximum allowed length", stage="hermes")
-        return reply
 
 
 class WyomingTTS:
@@ -703,7 +544,6 @@ class LiteLLMTTS:
 
 
 __all__ = [
-    "HermesChat",
     "LiteLLMSTT",
     "LiteLLMTTS",
     "MAX_CHAT_OUTPUT_CHARS",

@@ -18,15 +18,21 @@ from .keywords import CLOSE_WORDS, GENERIC_WORDS, OFF_WORDS, ON_WORDS, OPEN_WORD
 
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-SECRET_ENV_KEYS = ("API_SERVER_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN")
-_ALLOWED_SECRET_ENV_KEYS = frozenset({"API_SERVER_KEY", "SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN"})
+SECRET_ENV_KEYS = ("PI_API_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN")
+# Non-secret Pi runtime settings live only in the environment file: the Pi
+# container reads them at startup, and docker-compose can override them.
+RUNTIME_ENV_KEYS = ("PI_PROVIDER", "PI_MODEL", "PI_BASE_URL")
+_ALLOWED_SECRET_ENV_KEYS = frozenset({"SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "LITELLM_API_KEY", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "PI_API_KEY"})
+# The app entrypoints load only secrets into the process environment; Pi
+# runtime keys are read by the Pi service directly from the same file.
+_ALLOWED_ENV_KEYS = _ALLOWED_SECRET_ENV_KEYS | frozenset(RUNTIME_ENV_KEYS)
 _PLAIN_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_./:+=-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
 _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
     "stt": frozenset({"uri", "model", "language"}),
-    "hermes": frozenset({"base_url", "model", "session_id", "reply_language", "system_prompt"}),
+    "pi": frozenset({"agent_url", "reply_language", "system_prompt"}),
     "tts": frozenset({"uri", "voice", "model", "length_scale"}),
     "homeassistant": frozenset({"url", "only", "on_words", "off_words", "open_words", "close_words", "generic_words"}),
     "service": frozenset(
@@ -46,7 +52,6 @@ _TOML_SECTIONS: dict[str, frozenset[str]] = {
 _TOML_SECRET_KEYS: dict[tuple[str, str], str] = {
     ("satellite", "noise_psk"): "SATELLITE_NOISE_PSK",
     ("satellite", "password"): "SATELLITE_PASSWORD",
-    ("hermes", "api_key"): "API_SERVER_KEY",
     ("stt", "api_key"): "STT_API_KEY",
     ("tts", "api_key"): "TTS_API_KEY",
 }
@@ -58,21 +63,18 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Settings:
-    """Validated runtime settings for Hermes Voice Satellite."""
+    """Validated runtime settings for HA Pi Voice Satellite."""
 
     satellite_host: str
-    hermes_api_key: str = field(repr=False)
     satellite_port: int = 6053
     satellite_noise_psk: str | None = field(default=None, repr=False)
     satellite_password: str | None = field(default=None, repr=False)
     stt_uri: str = "tcp://127.0.0.1:10300"
     stt_model: str = "small"
     stt_language: str = "el"
-    hermes_base_url: str = "http://127.0.0.1:8642/v1"
-    hermes_model: str = "hermes-agent"
-    hermes_session_id: str | None = None
+    pi_agent_url: str = "http://127.0.0.1:8091"
     reply_language: str = "el"
-    hermes_system_prompt: str | None = None
+    system_prompt: str | None = None
     ha_url: str | None = None
     ha_token: str | None = field(default=None, repr=False)
     ha_only: bool = False
@@ -276,7 +278,7 @@ def _build_settings(
     toml_data: Mapping[str, Mapping[str, Any]],
     env: Mapping[str, str],
     *,
-    require_api_key: bool = True,
+    require_secrets: bool = True,
 ) -> Settings:
     def _pick(section: str, key: str, env_name: str, default: Any = None) -> Any:
         if env_name in env:
@@ -290,14 +292,15 @@ def _build_settings(
         raise ConfigError("SATELLITE_HOST (or [satellite].host) is required")
     satellite_host = _parse_non_empty_str(raw_host, "satellite_host")
 
-    raw_api_key = env.get("API_SERVER_KEY")
+    pi_agent_url = _validate_uri(
+        _pick("pi", "agent_url", "PI_AGENT_URL", "http://127.0.0.1:8091"),
+        "pi_agent_url",
+        allowed_schemes=frozenset({"http", "https"}),
+        require_port=False,
+    )
+    if urlparse(pi_agent_url).query or urlparse(pi_agent_url).fragment:
+        raise ConfigError("pi_agent_url must not contain a query or fragment")
     ha_only = _parse_bool(_pick("homeassistant", "only", "HASS_ONLY", "false"), "ha_only")
-    if require_api_key and not ha_only:
-        if raw_api_key is None or not raw_api_key.strip():
-            raise ConfigError("API_SERVER_KEY environment variable is required")
-        hermes_api_key = raw_api_key.strip()
-    else:
-        hermes_api_key = raw_api_key.strip() if raw_api_key and raw_api_key.strip() else ""
 
     raw_psk = env.get("SATELLITE_NOISE_PSK")
     satellite_noise_psk = raw_psk.strip() if raw_psk and raw_psk.strip() else None
@@ -338,40 +341,21 @@ def _build_settings(
         require_port=False,
     )
     ha_token = env.get("HASS_TOKEN", "").strip() or None
-    if require_api_key and ha_only and not ha_token:
+    if require_secrets and ha_only and not ha_token:
         raise ConfigError("HASS_TOKEN environment variable is required in Home Assistant-only mode")
     ha_on_words = _parse_word_list(_pick("homeassistant", "on_words", "HASS_ON_WORDS", None), "homeassistant.on_words")
     ha_off_words = _parse_word_list(_pick("homeassistant", "off_words", "HASS_OFF_WORDS", None), "homeassistant.off_words")
     ha_open_words = _parse_word_list(_pick("homeassistant", "open_words", "HASS_OPEN_WORDS", None), "homeassistant.open_words")
     ha_close_words = _parse_word_list(_pick("homeassistant", "close_words", "HASS_CLOSE_WORDS", None), "homeassistant.close_words")
     ha_generic_words = _parse_word_list(_pick("homeassistant", "generic_words", "HASS_GENERIC_WORDS", None), "homeassistant.generic_words")
-    hermes_system_prompt = _parse_system_prompt(
-        _pick("hermes", "system_prompt", "HERMES_SYSTEM_PROMPT", None),
-        "hermes_system_prompt",
-    )
-    hermes_base_url = _validate_uri(
-        _pick("hermes", "base_url", "HERMES_BASE_URL", "http://127.0.0.1:8642/v1"),
-        "hermes_base_url",
-        allowed_schemes=frozenset({"http", "https"}),
-        require_port=False,
+    system_prompt = _parse_system_prompt(
+        _pick("pi", "system_prompt", "PI_SYSTEM_PROMPT", None),
+        "system_prompt",
     )
     reply_language = _parse_non_empty_str(
-        _pick("hermes", "reply_language", "HERMES_REPLY_LANGUAGE", "el"),
+        _pick("pi", "reply_language", "PI_REPLY_LANGUAGE", "el"),
         "reply_language",
     )
-    hermes_model = _parse_non_empty_str(
-        _pick("hermes", "model", "HERMES_MODEL", "hermes-agent"),
-        "hermes_model",
-    )
-    raw_session_id = _pick("hermes", "session_id", "HERMES_CHAT_SESSION_ID", "")
-    hermes_session_id: str | None = None
-    if isinstance(raw_session_id, str) and raw_session_id.strip():
-        session_candidate = raw_session_id.strip()
-        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", session_candidate):
-            raise ConfigError(
-                "hermes_session_id must be 1-128 chars of letters, digits, '.', '_' or '-'"
-            )
-        hermes_session_id = session_candidate
     tts_uri = _validate_uri(
         _pick("tts", "uri", "TTS_URI", "tcp://127.0.0.1:10200"),
         "tts_uri",
@@ -444,11 +428,9 @@ def _build_settings(
         stt_uri=stt_uri,
         stt_model=stt_model,
         stt_language=stt_language,
-        hermes_base_url=hermes_base_url,
-        hermes_model=hermes_model,
-        hermes_session_id=hermes_session_id,
+        pi_agent_url=pi_agent_url,
         reply_language=reply_language,
-        hermes_system_prompt=hermes_system_prompt,
+        system_prompt=system_prompt,
         ha_url=ha_url,
         ha_token=ha_token,
         ha_only=ha_only,
@@ -457,7 +439,6 @@ def _build_settings(
         ha_open_words=ha_open_words,
         ha_close_words=ha_close_words,
         ha_generic_words=ha_generic_words,
-        hermes_api_key=hermes_api_key,
         tts_uri=tts_uri,
         tts_voice=tts_voice,
         tts_model=tts_model,
@@ -483,12 +464,12 @@ def load_settings(
     """Load and validate settings from defaults, optional TOML file, and environment."""
     env = os.environ if environ is None else environ
     toml_data = _load_toml(config_path)
-    return _build_settings(toml_data, env, require_api_key=True)
+    return _build_settings(toml_data, env, require_secrets=True)
 
 
 def default_non_secret_values() -> dict[str, dict[str, Any]]:
     """Return default non-secret TOML section values derived from Settings."""
-    defaults = Settings(satellite_host="placeholder", hermes_api_key="")
+    defaults = Settings(satellite_host="placeholder")
     return {
         "satellite": {
             "host": "",
@@ -499,10 +480,8 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
             "model": defaults.stt_model,
             "language": defaults.stt_language,
         },
-        "hermes": {
-            "base_url": defaults.hermes_base_url,
-            "model": defaults.hermes_model,
-            "session_id": defaults.hermes_session_id or "",
+        "pi": {
+            "agent_url": defaults.pi_agent_url,
             "reply_language": defaults.reply_language,
             "system_prompt": "",
         },
@@ -551,8 +530,8 @@ def load_toml_values(config_path: str | Path | None) -> dict[str, dict[str, Any]
 def serialize_settings_toml(settings: Settings) -> str:
     """Serialize non-secret Settings fields into a canonical TOML string."""
     lines = [
-        "# Managed by hermes-voice-satellite (non-secret settings only).",
-        "# Secrets (API_SERVER_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) belong in .env.",
+        "# Managed by ha-pi-voice-satellite (non-secret settings only).",
+        "# Secrets (SATELLITE_NOISE_PSK, SATELLITE_PASSWORD, PI_API_KEY) belong in .env.",
         "",
         "[satellite]",
         f"host = {json.dumps(settings.satellite_host, ensure_ascii=False)}",
@@ -563,12 +542,10 @@ def serialize_settings_toml(settings: Settings) -> str:
         f"model = {json.dumps(settings.stt_model, ensure_ascii=False)}",
         f"language = {json.dumps(settings.stt_language, ensure_ascii=False)}",
         "",
-        "[hermes]",
-        f"base_url = {json.dumps(settings.hermes_base_url, ensure_ascii=False)}",
-        f"model = {json.dumps(settings.hermes_model, ensure_ascii=False)}",
-        f"session_id = {json.dumps(settings.hermes_session_id or '', ensure_ascii=False)}",
+        "[pi]",
+        f"agent_url = {json.dumps(settings.pi_agent_url, ensure_ascii=False)}",
         f"reply_language = {json.dumps(settings.reply_language, ensure_ascii=False)}",
-        f"system_prompt = {json.dumps(settings.hermes_system_prompt or '', ensure_ascii=False)}",
+        f"system_prompt = {json.dumps(settings.system_prompt or '', ensure_ascii=False)}",
         "",
         "[homeassistant]",
         f"url = {json.dumps(settings.ha_url or '', ensure_ascii=False)}",
@@ -611,7 +588,7 @@ def write_settings_toml(
 ) -> Settings:
     """Validate non-secret settings against Settings schema and atomically write TOML."""
     validated_table = _validate_toml_table(toml_data)
-    settings = _build_settings(validated_table, {}, require_api_key=False)
+    settings = _build_settings(validated_table, {}, require_secrets=False)
     rendered = serialize_settings_toml(settings)
 
     target = Path(config_path)
@@ -696,12 +673,12 @@ def read_secret_status(env_path: str | Path) -> dict[str, bool]:
     return status
 
 
-def validate_env_secrets(secrets: Mapping[str, str]) -> dict[str, str]:
-    """Validate write-only secret updates and return non-empty cleaned values."""
+def validate_env_values(values: Mapping[str, str]) -> dict[str, str]:
+    """Validate environment updates and return cleaned non-empty values."""
     cleaned: dict[str, str] = {}
-    for key, raw_value in secrets.items():
-        if key not in _ALLOWED_SECRET_ENV_KEYS:
-            raise ConfigError(f"Unsupported secret key: {key}")
+    for key, raw_value in values.items():
+        if key not in _ALLOWED_ENV_KEYS:
+            raise ConfigError(f"Unsupported environment key: {key}")
         if not isinstance(raw_value, str):
             raise ConfigError(f"{key} must be a string")
         if any(ch in raw_value for ch in ("\n", "\r", "\x00")):
@@ -714,7 +691,17 @@ def validate_env_secrets(secrets: Mapping[str, str]) -> dict[str, str]:
 
 def write_env_secrets(env_path: str | Path, secrets: Mapping[str, str]) -> None:
     """Update write-only secret keys in env_path atomically with 0600 permissions."""
-    cleaned = validate_env_secrets(secrets)
+    _write_env(env_path, validate_env_values(secrets))
+
+
+def write_env_runtime(env_path: str | Path, values: Mapping[str, str]) -> None:
+    """Update Pi runtime keys, allowing empty values to clear them."""
+    cleaned = validate_env_values(values)
+    cleaned.update({key: "" for key, raw in values.items() if not raw.strip()})
+    _write_env(env_path, cleaned)
+
+
+def _write_env(env_path: str | Path, cleaned: Mapping[str, str]) -> None:
     if not cleaned:
         return
 

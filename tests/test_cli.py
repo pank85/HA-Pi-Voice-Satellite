@@ -15,15 +15,14 @@ from unittest.mock import create_autospec
 import httpx
 import pytest
 
-from hermes_voice_satellite.cli import main, run_service
-from hermes_voice_satellite.config import Settings
-from hermes_voice_satellite.satellite import UnsupportedDeviceError
+from ha_pi_voice_satellite.cli import main, run_service
+from ha_pi_voice_satellite.config import Settings
+from ha_pi_voice_satellite.satellite import UnsupportedDeviceError
 
 
 def _valid_env(**overrides: str) -> dict[str, str]:
     env = {
         "SATELLITE_HOST": "192.0.2.20",
-        "API_SERVER_KEY": "super-secret-hermes-token",
         "SATELLITE_NOISE_PSK": "super-secret-noise-key",
         "SATELLITE_PASSWORD": "super-secret-password",
     }
@@ -36,12 +35,12 @@ def test_cli_help_returns_zero(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     assert code == 0
     assert "--config" in captured.out
-    assert "hermes-voice-satellite" in captured.out
+    assert "ha-pi-voice-satellite" in captured.out
 
 
 def test_cli_module_entrypoint_help() -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "hermes_voice_satellite", "--help"],
+        [sys.executable, "-m", "ha_pi_voice_satellite", "--help"],
         capture_output=True,
         text=True,
         check=False,
@@ -52,7 +51,7 @@ def test_cli_module_entrypoint_help() -> None:
 
 def test_cli_invalid_config_exits_nonzero_without_traceback_or_secrets(tmp_path: Path) -> None:
     bad_toml = tmp_path / "bad.toml"
-    bad_toml.write_text('[hermes]\napi_key = "leaked-toml-secret"\n', encoding="utf-8")
+    bad_toml.write_text('[pi]\napi_key = "leaked-toml-secret"\n', encoding="utf-8")
 
     err = io.StringIO()
     code = main(
@@ -65,7 +64,6 @@ def test_cli_invalid_config_exits_nonzero_without_traceback_or_secrets(tmp_path:
     assert "Configuration error:" in output
     assert "Traceback" not in output
     assert "leaked-toml-secret" not in output
-    assert "super-secret-hermes-token" not in output
     assert "super-secret-noise-key" not in output
     assert "super-secret-password" not in output
 
@@ -83,7 +81,7 @@ def test_cli_loads_toml_and_env_precedence(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     cfg.write_text(
         '[satellite]\nhost = "192.0.2.99"\nport = 6055\n'
-        '[hermes]\nbase_url = "http://192.0.2.20:8642/v1"\nmodel = "custom-model"\n'
+        '[pi]\nagent_url = "http://192.0.2.20:8091"\nreply_language = "en"\n'
         '[service]\noutput_sample_rate = 22050\n',
         encoding="utf-8",
     )
@@ -92,7 +90,7 @@ def test_cli_loads_toml_and_env_precedence(tmp_path: Path) -> None:
     def _runner(settings: Settings) -> None:
         seen.append(settings)
 
-    env = {"API_SERVER_KEY": "env-only-key", "SATELLITE_PORT": "6060"}
+    env = {"SATELLITE_PORT": "6060"}
     err = io.StringIO()
     code = main(["--config", str(cfg)], environ=env, stderr=err, runner=_runner)
 
@@ -100,8 +98,8 @@ def test_cli_loads_toml_and_env_precedence(tmp_path: Path) -> None:
     assert len(seen) == 1
     assert seen[0].satellite_host == "192.0.2.99"
     assert seen[0].satellite_port == 6060  # env overrides TOML
-    assert seen[0].hermes_base_url == "http://192.0.2.20:8642/v1"
-    assert seen[0].hermes_model == "custom-model"
+    assert seen[0].pi_agent_url == "http://192.0.2.20:8091"
+    assert seen[0].reply_language == "en"
     assert seen[0].output_sample_rate == 22050
 
 
@@ -126,14 +124,13 @@ def test_cli_unexpected_exception_sanitized_no_secret_or_raw_message() -> None:
     err = io.StringIO()
 
     def _runner(_settings: Settings) -> None:
-        raise RuntimeError("sensitive internal detail super-secret-hermes-token")
+        raise RuntimeError("sensitive internal detail super-secret-noise-key")
 
     code = main([], environ=_valid_env(), stderr=err, runner=_runner)
     output = err.getvalue()
     assert code == 1
     assert "Traceback" not in output
     assert "sensitive internal detail" not in output
-    assert "super-secret-hermes-token" not in output
     assert "Fatal error: RuntimeError" in output
     json_lines = [line for line in output.splitlines() if line.startswith("{")]
     assert len(json_lines) == 1
@@ -143,7 +140,7 @@ def test_cli_unexpected_exception_sanitized_no_secret_or_raw_message() -> None:
 
 
 async def test_run_service_closes_http_client_on_normal_error_and_cancel() -> None:
-    settings = Settings(satellite_host="192.0.2.10", hermes_api_key="test-key")
+    settings = Settings(satellite_host="192.0.2.10")
 
     # 1. Normal stop
     client1 = create_autospec(httpx.AsyncClient, instance=True, spec_set=True)
@@ -201,7 +198,7 @@ async def test_run_service_closes_http_client_on_normal_error_and_cancel() -> No
 
 
 async def test_run_service_signal_shutdown_sets_stop_event_and_cleans_handlers() -> None:
-    settings = Settings(satellite_host="192.0.2.10", hermes_api_key="test-key")
+    settings = Settings(satellite_host="192.0.2.10")
     client = create_autospec(httpx.AsyncClient, instance=True, spec_set=True)
     loop = asyncio.get_running_loop()
 

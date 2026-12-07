@@ -1,35 +1,72 @@
-name: ha-satellite-overload
-# Run from the repository root: docker compose -f deploy/docker-compose.yml up -d
-# Project: ha-satellite-overload. Whisper/Piper run standalone (see homeserver compose dirs).
-# Uses the CI-built image pank85/ha-satellite-overload (pin with HVS_TAG=<sha>).
-# For local development builds add a docker-compose.override.yml with `build: {context: ..}`.
+name: pi-voice-satellite
+# Run from the repository root with --env-file .env. Speech services are external.
 services:
   init:
-    image: pank85/ha-satellite-overload:${HVS_TAG:-latest}
+    image: pi-voice-satellite:local
+    build:
+      context: ..
     user: "0:0"
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        mkdir -p /config /piper-data
-        chown 10001:10001 /config /piper-data
+        mkdir -p /config /piper-data /pi-data /config/pi-agent
+        chown 10001:10001 /config /piper-data /pi-data
+        chown -R 10001:10001 /config/pi-agent
         if [ ! -e /config/satellite.toml ]; then
           sed -e 's|tcp://127.0.0.1:10300|tcp://host.docker.internal:10300|' \
               -e 's|tcp://127.0.0.1:10200|tcp://host.docker.internal:10200|' \
-              -e 's|http://127.0.0.1:8642/v1|http://host.docker.internal:8642/v1|' \
+              -e 's|http://127.0.0.1:8091|http://pi:8091|' \
               /app/satellite.example.toml > /config/satellite.toml
           chown 10001:10001 /config/satellite.toml
         fi
     volumes:
       - config:/config
       - piper-data:/piper-data
+      - pi-data:/pi-data
     restart: "no"
 
-  # One container runs all three processes: web UI, piper-http TTS bridge, satellite voice engine.
-  app:
-    image: pank85/ha-satellite-overload:${HVS_TAG:-latest}
+  pi:
+    build:
+      context: ..
+      dockerfile: pi-agent/Dockerfile
     depends_on:
       init:
         condition: service_completed_successfully
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      # Model settings come from ../.env or /config/.env (UI). Unset means:
+      # use the Pi CLI default from settings.json, else the first available model.
+      PI_HOST: 0.0.0.0
+      PI_CODING_AGENT_DIR: /config/pi-agent
+      ENV_FILE: /config/.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - pi-data:/data
+      - config:/config
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # The app retains the existing web UI, TTS bridge and satellite engine.
+  app:
+    image: pi-voice-satellite:local
+    build:
+      context: ..
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      pi:
+        condition: service_healthy
+    env_file:
+      - path: ../.env
+        required: false
     environment:
       PIPER_PREVIEW_URI: tcp://host.docker.internal:10200
       PIPER_URI: tcp://host.docker.internal:10200
@@ -57,3 +94,4 @@ services:
 volumes:
   piper-data:
   config:
+  pi-data:

@@ -5,7 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from hermes_voice_satellite.config import write_env_secrets
+from ha_pi_voice_satellite.config import write_env_secrets
 
 spec = importlib.util.spec_from_file_location(
     'container_entrypoint', Path(__file__).with_name('container-entrypoint.py'))

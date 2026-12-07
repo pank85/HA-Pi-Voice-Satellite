@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_pagination.html" import pager %}
-{% block title %}Status — Hermes Voice Satellite{% endblock %}
+{% block title %}Status — HA Pi Voice Satellite{% endblock %}
 {% block content %}
   <h1>Status</h1><p class="hint">Monitor service activity, conversation and logs.</p>
   <section class="card">
@@ -19,19 +19,19 @@
   <section class="card" id="session_page">
     <h2>Session (prompt / response)</h2>
     <form method="post" action="/session/send" class="session-form">
-      <label for="session-text">Message to Hermes</label>
-      <input id="session-text" name="text" type="text" placeholder="Γράψε στο ίδιο Hermes session..." required>
+      <label for="session-text">Message to Pi</label>
+      <input id="session-text" name="text" type="text" placeholder="Γράψε στο ίδιο Pi session..." required>
       <button type="submit">Send</button>
     </form>
     <p class="hint">
-      The message goes to the same Hermes session the satellite talks to
-      (X-Hermes-Session-Id), so voice and typed turns share one conversation.
+      The message goes to the same Pi agent session the satellite talks to,
+      so voice and typed turns share one conversation.
     </p>
     {% if session_turns %}
       <div class="chat">
         {% for turn in session_turns %}
           <div class="msg msg-{{ turn.role }}">
-            <span class="msg-role">{{ "You" if turn.role == "user" else "Hermes" }}</span>
+            <span class="msg-role">{{ "You" if turn.role == "user" else "Pi" }}</span>
             <div class="msg-text">{{ turn.text }}</div>
           </div>
         {% endfor %}
@@ -40,7 +40,7 @@
     {% else %}
       <p class="hint">
         No conversation yet. Talk to the satellite and the transcript plus the
-        Hermes reply will appear here.
+        Pi reply will appear here.
       </p>
     {% endif %}
   </section>

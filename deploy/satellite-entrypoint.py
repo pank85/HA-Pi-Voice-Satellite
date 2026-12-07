@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-from hermes_voice_satellite.config import _ALLOWED_SECRET_ENV_KEYS, read_env_values
+from ha_pi_voice_satellite.config import _ALLOWED_SECRET_ENV_KEYS, read_env_values
 
 
 def load_secrets(path: Path) -> dict[str, str]:
@@ -12,4 +12,4 @@ def load_secrets(path: Path) -> dict[str, str]:
 
 if __name__ == '__main__':
     os.environ.update(load_secrets(Path('/config/.env')))
-    os.execvp('hermes-voice-satellite', ['hermes-voice-satellite', '--config', '/config/satellite.toml'])
+    os.execvp('ha-pi-voice-satellite', ['ha-pi-voice-satellite', '--config', '/config/satellite.toml'])

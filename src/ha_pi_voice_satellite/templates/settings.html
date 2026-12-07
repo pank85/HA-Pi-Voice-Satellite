@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Settings — Hermes Voice Satellite{% endblock %}
+{% block title %}Settings — HA Pi Voice Satellite{% endblock %}
 {% block content %}
   <h1>Settings</h1><p class="hint">Choose a mode and configure the conversation service.</p>
   {% if saved %}
@@ -30,7 +30,7 @@
     <div class="field">
       <label for="ha_only">Mode</label>
       <select id="ha_only" name="ha_only"><option value="true" {% if values.homeassistant.only %}selected{% endif %}>Lite / HA Only</option><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Enhanced</option></select>
-      <p class="hint">Supported Home Assistant commands are tried first when configured. Lite requires an HA token and rejects unmatched or unresolved commands. Enhanced falls back to Hermes for unmatched or unresolved commands; HA service or network errors may not fall back.</p>
+      <p class="hint">Supported Home Assistant commands are tried first when configured. Lite requires an HA token and rejects unmatched or unresolved commands. Enhanced falls back to the Pi agent for unmatched or unresolved commands; HA service or network errors may not fall back.</p>
     </div>
   </div>
   <h3 class="section-title">Spoken keywords</h3>
@@ -77,35 +77,42 @@
   <h2>Voice prompt</h2>
   <div class="field">
     <label for="system_prompt">Base prompt (prepended to every voice request)</label>
-    <textarea id="system_prompt" name="system_prompt" rows="9">{{ values.hermes.system_prompt or '' }}</textarea>
+    <textarea id="system_prompt" name="system_prompt" rows="9">{{ values.pi.system_prompt or '' }}</textarea>
     <p class="hint">Prefilled with the built-in default. Edit it to tweak the wording; leaving it exactly as the default keeps the built-in prompt (so future improvements apply). Use <code>{language}</code> for the reply language name (e.g. Ελληνικά) and <code>{language_code}</code> for its ISO code (e.g. el).</p>
   </div>
 </section>
 <section class="card">
-      <h2>Hermes API</h2>
+      <h2>Pi agent</h2>
       <div class="grid">
         <div class="field">
-          <label for="hermes_base_url">Hermes base URL</label>
-          <input id="hermes_base_url" name="hermes_base_url" type="text" required
-                 placeholder="http://127.0.0.1:8642/v1" value="{{ values.hermes.base_url }}">
-          <p class="hint">OpenAI-compatible chat endpoint used for the conversation, e.g. <code>http://host:8642/v1</code>.</p>
-        </div>
-        <div class="field">
-          <label for="hermes_model">Hermes model</label>
-          <input id="hermes_model" name="hermes_model" type="text" required
-                 value="{{ values.hermes.model }}">
-          <p class="hint">Model name sent to that endpoint on every chat request.</p>
-        </div>
-        <div class="field">
-          <label for="hermes_session_id">Hermes session ID (optional)</label>
-          <input id="hermes_session_id" name="hermes_session_id" type="text" maxlength="128" value="{{ values.hermes.session_id }}">
-          <p class="hint">Letters, numbers, dots, underscores and hyphens only.</p>
+          <label for="pi_agent_url">Pi agent URL</label>
+          <input id="pi_agent_url" name="pi_agent_url" type="url" inputmode="url" required
+                 placeholder="http://pi:8091" value="{{ values.pi.agent_url or '' }}">
+          <p class="hint">Private HTTP endpoint of the embedded Pi agent, e.g. <code>http://pi:8091</code> in Docker or <code>http://127.0.0.1:8091</code> locally. Home Assistant commands still use the fast path first.</p>
         </div>
         <div class="field">
           <label for="reply_language">Reply language</label>
           <input id="reply_language" name="reply_language" type="text" required
-                 placeholder="el" value="{{ values.hermes.reply_language }}">
-          <p class="hint">ISO code of the language Hermes answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
+                 placeholder="el" value="{{ values.pi.reply_language }}">
+          <p class="hint">ISO code of the language the agent answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
+        </div>
+        <div class="field">
+          <label for="pi_provider">Pi provider</label>
+          <input id="pi_provider" name="pi_provider" type="text"
+                 placeholder="openai" value="{{ pi_runtime.PI_PROVIDER }}">
+          <p class="hint">Provider id from Pi's model catalog (<code>openai</code>, <code>anthropic</code>, <code>google</code>, …). Empty uses Pi's default from its own config.</p>
+        </div>
+        <div class="field">
+          <label for="pi_model">Pi model</label>
+          <input id="pi_model" name="pi_model" type="text"
+                 placeholder="gpt-5" value="{{ pi_runtime.PI_MODEL }}">
+          <p class="hint">Model id for the selected provider. Empty uses Pi's default.</p>
+        </div>
+        <div class="field">
+          <label for="pi_base_url">Model base URL (optional)</label>
+          <input id="pi_base_url" name="pi_base_url" type="url" inputmode="url"
+                 placeholder="https://api.openai.com/v1" value="{{ pi_runtime.PI_BASE_URL }}">
+          <p class="hint">Override the provider endpoint for OpenAI-compatible servers. Leave empty to use the provider default.</p>
         </div>
       </div>
     </section>
@@ -145,18 +152,44 @@
         </div>
       </div>
     </section>
-<section class="card"><h2>Hermes credentials</h2><p class="hint">Leave blank to keep the existing key.</p><div class="grid">        <div class="field">
-          <label for="api_server_key">
-            API_SERVER_KEY
-            {% if secret_status.API_SERVER_KEY %}
+<section class="card"><h2>Agent credentials</h2><p class="hint">Leave blank to keep the existing key.</p><div class="grid">        <div class="field">
+          <label for="pi_api_key">
+            PI_API_KEY
+            {% if secret_status.PI_API_KEY %}
               <span class="badge badge-ok">configured</span>
             {% else %}
               <span class="badge badge-muted">not set</span>
             {% endif %}
           </label>
-          <input id="api_server_key" name="api_server_key" type="password" value=""
+          <input id="pi_api_key" name="pi_api_key" type="password" value=""
                  autocomplete="new-password" placeholder="Enter new key to update">
-          <p class="hint">Bearer key for the Hermes API calls. Must match the key the Hermes endpoint expects.</p>
+          <p class="hint">API key for the Pi model provider (or the openai-compatible endpoint). Stored in the environment file, never in TOML.</p>
+        </div>
+        <div class="field">
+          <label for="tavily_api_key">
+            TAVILY_API_KEY
+            {% if secret_status.TAVILY_API_KEY %}
+              <span class="badge badge-ok">configured</span>
+            {% else %}
+              <span class="badge badge-muted">not set</span>
+            {% endif %}
+          </label>
+          <input id="tavily_api_key" name="tavily_api_key" type="password" value=""
+                 autocomplete="new-password" placeholder="Enter new key to update">
+          <p class="hint">Enables the agent's web search tool through Tavily. Takes precedence over Brave.</p>
+        </div>
+        <div class="field">
+          <label for="brave_search_api_key">
+            BRAVE_SEARCH_API_KEY
+            {% if secret_status.BRAVE_SEARCH_API_KEY %}
+              <span class="badge badge-ok">configured</span>
+            {% else %}
+              <span class="badge badge-muted">not set</span>
+            {% endif %}
+          </label>
+          <input id="brave_search_api_key" name="brave_search_api_key" type="password" value=""
+                 autocomplete="new-password" placeholder="Enter new key to update">
+          <p class="hint">Alternative web search provider. Used when no Tavily key is set.</p>
         </div>
 </div></section><div class="actions"><span class="hint">Restart the satellite service after saving.</span><button type="submit">Save settings</button></div></form>
 <section class="card" id="service">

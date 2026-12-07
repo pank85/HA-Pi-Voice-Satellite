@@ -27,7 +27,8 @@ from .satellite import (
     configure_logging,
     log_event,
 )
-from .services import HermesChat, LiteLLMSTT, LiteLLMTTS, WyomingSTT, WyomingTTS
+from .services import LiteLLMSTT, LiteLLMTTS, WyomingSTT, WyomingTTS
+from .pi_client import PiChat
 
 _LOGGER = logging.getLogger(LOGGER_NAME)
 
@@ -35,10 +36,10 @@ _LOGGER = logging.getLogger(LOGGER_NAME)
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        prog="hermes-voice-satellite",
+        prog="ha-pi-voice-satellite",
         description=(
             "Bridge an ESPHome voice satellite directly to local Wyoming STT/TTS "
-            "and Hermes over the ESPHome native API (no Home Assistant)."
+            "and an embedded Pi agent over the ESPHome native API (no Home Assistant)."
         ),
     )
     parser.add_argument(
@@ -133,7 +134,7 @@ async def run_service(
 
     try:
         stt = _make_stt(settings)
-        chat = HermesChat(settings, http_client=http_client)
+        chat = PiChat(settings.pi_agent_url, settings.request_timeout, http_client=http_client)
         tts = _make_tts(settings)
         fastpath = None
         if settings.ha_url and settings.ha_token:
@@ -165,7 +166,7 @@ async def run_service(
             language=settings.reply_language,
             fastpath=fastpath,
             ha_only=settings.ha_only,
-            system_prompt=settings.hermes_system_prompt,
+            system_prompt=settings.system_prompt,
         )
         service = (
             service_factory(settings, pipeline)
