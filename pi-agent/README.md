@@ -63,6 +63,11 @@ Reuse a request ID to retrieve the same turn's result after a restart; use a
 new ID for each new turn. Work can continue after a client disconnects, so do
 not blindly retry without the same ID.
 
+`POST /reset` takes no body and returns `{"id":"<new session id>"}`. It waits
+for any in-flight turn, disposes the current session, clears the request replay
+cache, and starts a new durable session with the same model and tools. Old
+request IDs are no longer replayed after a reset.
+
 The server has **no authentication** and defaults to `127.0.0.1:8091`. Do not
 expose it to untrusted clients or publish it directly.
 Run the offline tests with `npm test --prefix pi-agent`.

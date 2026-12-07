@@ -2,7 +2,7 @@
 {% from "_pagination.html" import pager %}
 {% block title %}Device Options - HA Pi Voice Satellite{% endblock %}
 {% block content %}
-<h1>Device</h1><p class="hint">Configure the ESPHome connection and optional Home Assistant commands.</p>
+<h1>Satellite</h1><p class="hint">Configure the ESPHome connection and inspect the live device controls.</p>
 {% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
 {% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
 <form action="/settings/device" method="post" autocomplete="off">
@@ -36,7 +36,7 @@
         </div>
       </div>
     </section>
-<section class="card"><h2>Home Assistant (optional)</h2><p class="hint">Used for supported commands, never for audio or conversation. This token is separate from the ESPHome Noise key.</p><div class="grid"><div class="field"><label for="ha_url">Home Assistant URL</label><input id="ha_url" name="ha_url" type="url" value="{{ values.homeassistant.url }}"></div><div class="field"><label for="ha_token">Long-lived access token <span class="badge badge-muted">{{ 'configured' if secret_status.HASS_TOKEN else 'not set' }}</span></label><input id="ha_token" name="ha_token" type="password" autocomplete="new-password" placeholder="Leave blank to keep existing token"></div></div></section><div class="actions"><span class="hint">Leave secret fields blank to keep existing values.</span><button type="submit">Save device settings</button></div></form>
+<div class="actions"><span class="hint">Leave secret fields blank to keep existing values.</span><button type="submit">Save satellite settings</button></div></form>
 <div class="card" id="page">
   <h2>Device options</h2>
   {% if status %}<div class="alert alert-ok" role="status">{{ status }}</div>{% endif %}

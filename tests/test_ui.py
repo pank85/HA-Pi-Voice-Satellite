@@ -50,7 +50,7 @@ def _valid_form(**overrides: str) -> dict[str, str]:
     return payload
 
 
-async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: Path) -> None:
+async def test_conversation_page_renders_agent_fields_without_other_sections(tmp_path: Path) -> None:
     app = create_app(
         config_path=tmp_path / "satellite.toml",
         env_path=tmp_path / ".env",
@@ -64,8 +64,10 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
     assert resp.status_code == 200
     assert resp.headers.get("cache-control") == "no-store"
     html = resp.text
-    for field_name in ("pi_agent_url", "reply_language", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level", "llm_api_key"):
+    for field_name in ("pi_agent_url", "reply_language", "llm_url", "llm_model", "llm_api_key", "system_prompt", "tavily_api_key", "brave_search_api_key"):
         assert f'name="{field_name}"' in html
+    for field_name in ("satellite_host", "ha_url", "ha_token", "on_words", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level"):
+        assert f'name="{field_name}"' not in html
     assert 'action="/settings/general"' in html
 
 
@@ -295,7 +297,7 @@ async def test_status_page_renders_session_prompt_and_response(tmp_path: Path) -
         resp = await client.get("/status")
 
     assert resp.status_code == 200
-    assert "Session (prompt / response)" in resp.text
+    assert "Conversation" in resp.text
     assert "Τι ώρα είναι;" in resp.text
     assert "Είναι 18:30." in resp.text
     assert 'msg-user' in resp.text
@@ -316,6 +318,20 @@ def test_parse_session_turns_skips_noise_and_keeps_order() -> None:
         {"role": "user", "text": "γεια"},
         {"role": "assistant", "text": "γεια σου"},
         {"role": "user", "text": "τι κανεις"},
+    ]
+
+
+def test_parse_session_turns_clears_after_ui_reset() -> None:
+    lines = [
+        json.dumps({"event": "ui_prompt", "text": "old question"}),
+        json.dumps({"event": "ui_response", "text": "old answer"}),
+        json.dumps({"event": "ui_reset", "text": "session-2"}),
+        json.dumps({"event": "ui_prompt", "text": "new question"}),
+        json.dumps({"event": "ui_response", "text": "new answer"}),
+    ]
+    assert parse_session_turns(lines) == [
+        {"role": "user", "text": "new question"},
+        {"role": "assistant", "text": "new answer"},
     ]
 
 
@@ -415,10 +431,68 @@ async def test_session_send_uses_pi_agent_and_logs(tmp_path: Path, monkeypatch) 
     assert blank.status_code == 303
     assert calls == {"base_url": "http://agent:8091", "text": "γεια σου", "closed": True}
     turns = parse_session_turns(log_path.read_text(encoding="utf-8").splitlines())
-    assert turns == [
-        {"role": "user", "text": "γεια σου"},
-        {"role": "assistant", "text": "Η απάντηση"},
+    assert [(turn["role"], turn["text"]) for turn in turns] == [
+        ("user", "γεια σου"),
+        ("assistant", "Η απάντηση"),
     ]
+    assert all(turn.get("timestamp") for turn in turns)
+
+
+async def test_session_routes_json_chat_and_reset(tmp_path: Path, monkeypatch) -> None:
+    from ha_pi_voice_satellite import ui as ui_module
+    from ha_pi_voice_satellite.services import ServiceError
+
+    cfg_path = tmp_path / "satellite.toml"
+    env_path = tmp_path / ".env"
+    log_path = tmp_path / "satellite.log"
+    write_settings_toml(
+        cfg_path,
+        {"satellite": {"host": "192.0.2.1"}, "pi": {"agent_url": "http://agent:8091"}},
+    )
+    env_path.write_text("LLM_API_KEY=test-api-key\n", encoding="utf-8")
+    log_path.write_text("", encoding="utf-8")
+
+    class FakeChat:
+        def __init__(self, base_url, timeout, http_client=None) -> None:
+            pass
+
+        async def complete(self, text: str, *, system: str | None = None) -> str:
+            if text == "fail":
+                raise ServiceError("Pi agent request failed", stage="pi")
+            return f"reply to {text}"
+
+        async def reset(self) -> str:
+            return "session-2"
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(ui_module, "PiChat", FakeChat)
+    app = create_app(config_path=cfg_path, env_path=env_path, log_path=log_path)
+    json_headers = {"Accept": "application/json"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        follow_redirects=False,
+    ) as client:
+        ok = await client.post("/session/send", data={"text": "hello"}, headers=json_headers)
+        failed = await client.post("/session/send", data={"text": "fail"}, headers=json_headers)
+        blank = await client.post("/session/send", data={"text": "  "}, headers=json_headers)
+        reset = await client.post("/session/reset", headers=json_headers)
+        reset_form = await client.post("/session/reset")
+
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True, "reply": "reply to hello"}
+    assert failed.status_code == 502
+    assert failed.json() == {"ok": False, "error": "Pi agent request failed"}
+    assert blank.status_code == 400
+    assert blank.json() == {"ok": False, "error": "Message is required"}
+    assert reset.status_code == 200
+    assert reset.json() == {"ok": True, "id": "session-2"}
+    assert reset_form.status_code == 303
+    raw = log_path.read_text(encoding="utf-8").splitlines()
+    assert any(json.loads(line).get("event") == "ui_reset" for line in raw)
+    assert parse_session_turns(raw) == []
 
 
 def test_piper_voice_urls_validate_names() -> None:
@@ -628,10 +702,10 @@ async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
         response = await client.post("/settings", data=_valid_form(ha_url="http://ha.example:8123", ha_only="true", ha_token="secret-ha-token", reply_language="en"))
         assert response.status_code == 303
         page = await client.get("/")
-        device_page = await client.get("/device")
-        assert 'name="ha_url"' in device_page.text
-        assert 'name="ha_only"' in page.text
-        assert 'name="ha_token"' in device_page.text
+        ha_page = await client.get("/home-assistant")
+        assert 'name="ha_url"' in ha_page.text
+        assert 'name="ha_only"' in ha_page.text
+        assert 'name="ha_token"' in ha_page.text
         assert 'name="reply_language"' in page.text
         assert "secret-ha-token" not in page.text
         assert "English" in page.text or "en" in page.text
@@ -733,11 +807,12 @@ async def test_enhanced_mode_survives_validation_and_resubmission(tmp_path: Path
     monkeypatch.delenv("HASS_TOKEN", raising=False)
     app = create_app(config_path=cfg, env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings/general", data={"ha_only": "false", "pi_agent_url": "not a url"})
+        response = await client.post("/settings/home-assistant", data={"ha_only": "false", "ha_url": "not a url"})
         assert response.status_code == 422
         assert '<option value="false" selected>Enhanced</option>' in response.text
         assert '<option value="true" selected>' not in response.text
-        response = await client.post("/settings/general", data={"ha_only": "false", "pi_agent_url": "http://agent:8091"})
+        assert 'action="/settings/home-assistant"' in response.text
+        response = await client.post("/settings/home-assistant", data={"ha_only": "false", "ha_url": "http://ha.example:8123"})
         assert response.status_code == 303
         assert (await client.get("/api/settings")).json()["settings"]["homeassistant"]["only"] is False
 
@@ -786,20 +861,22 @@ async def test_scoped_ha_only_requires_token_or_process_environment(tmp_path: Pa
         assert "process-token" not in (await client.get("/api/settings")).text
 
 
-async def test_settings_page_renders_ha_keywords_and_prompt_fields(tmp_path: Path) -> None:
+async def test_home_assistant_page_renders_keywords_and_conversation_page_prompt(tmp_path: Path) -> None:
     from ha_pi_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
 
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        page = await client.get("/")
-    assert page.status_code == 200
-    for field_name in ("on_words", "off_words", "open_words", "close_words", "generic_words", "system_prompt"):
-        assert f'name="{field_name}"' in page.text
+        ha_page = await client.get("/home-assistant")
+        conversation_page = await client.get("/")
+    assert ha_page.status_code == 200
+    for field_name in ("on_words", "off_words", "open_words", "close_words", "generic_words"):
+        assert f'name="{field_name}"' in ha_page.text
+    assert 'name="system_prompt"' in conversation_page.text
     # Defaults are prefilled so the user edits the effective keyword sets.
-    assert "άναψε" in page.text
-    assert "φως" in page.text
+    assert "άναψε" in ha_page.text
+    assert "φως" in ha_page.text
     # The base prompt shows the built-in default, ready to tweak.
-    assert VOICE_PROMPT_TEMPLATE in page.text
+    assert VOICE_PROMPT_TEMPLATE in conversation_page.text
 
 
 async def test_saving_the_default_prompt_keeps_the_builtin(tmp_path: Path) -> None:
@@ -836,7 +913,7 @@ async def test_saving_a_tweaked_prompt_stores_the_override(tmp_path: Path) -> No
     assert "(1-2 προτάσεις)" in page.text
 
 
-async def test_general_settings_save_keywords_and_prompt(tmp_path: Path) -> None:
+async def test_general_and_home_assistant_settings_save_keywords_and_prompt(tmp_path: Path) -> None:
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
@@ -847,21 +924,28 @@ async def test_general_settings_save_keywords_and_prompt(tmp_path: Path) -> None
         response = await client.post(
             "/settings/general",
             data={
-                "on_words": "φώτισε, turn on",
-                "off_words": "",
-                "generic_words": "φως, lamp",
                 "system_prompt": "Μίλα στα {language} σε δύο προτάσεις.",
             },
         )
         assert response.status_code == 303
+        response = await client.post(
+            "/settings/home-assistant",
+            data={
+                "on_words": "φώτισε, turn on",
+                "off_words": "",
+                "generic_words": "φως, lamp",
+            },
+        )
+        assert response.status_code == 303
         page = await client.get("/")
+        ha_page = await client.get("/home-assistant")
 
     settings = load_settings(str(cfg), environ={"LLM_API_KEY": "k"})
     assert settings.ha_on_words == ("φώτισε", "turn on")
     assert settings.ha_off_words == ()
     assert settings.ha_generic_words == ("φως", "lamp")
     assert settings.system_prompt == "Μίλα στα {language} σε δύο προτάσεις."
-    assert "φώτισε, turn on" in page.text
+    assert "φώτισε, turn on" in ha_page.text
     assert "Μίλα στα {language} σε δύο προτάσεις." in page.text
 
 
@@ -886,7 +970,7 @@ async def test_refresh_ha_entities_button_updates_cache(tmp_path: Path, monkeypa
         response = await client.post("/ha/refresh")
         assert response.status_code == 303
         assert response.headers["location"] == "/?ha=refreshed"
-        page = await client.get("/?ha=refreshed")
+        page = await client.get("/home-assistant?ha=refreshed")
 
     assert "Home Assistant entities refreshed." in page.text
     assert "1 entities cached" in page.text
@@ -966,10 +1050,10 @@ async def test_restart_endpoint_signals_the_satellite(tmp_path: Path) -> None:
         response = await client.post("/restart")
         assert response.status_code == 303
         assert response.headers["location"] == "/?restart=done"
-        page = await client.get("/?restart=done")
+        page = await client.get("/advanced?restart=done")
     assert calls == [True]
     assert "Satellite restart requested" in page.text
-    assert 'action="/restart"' in page.text
+    assert 'action="/restart?next=/advanced"' in page.text
 
 
 async def test_restart_endpoint_reports_a_restarter_error(tmp_path: Path) -> None:
@@ -994,7 +1078,7 @@ async def test_restart_endpoint_unavailable_without_restarter(tmp_path: Path) ->
         transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
     ) as client:
         response = await client.post("/restart")
-        page = await client.get("/")
+        page = await client.get("/advanced")
     assert response.status_code == 303
     assert response.headers["location"] == "/?restart=unavailable"
     assert "Restart satellite" in page.text
@@ -1057,3 +1141,116 @@ async def test_llm_runtime_settings_can_be_cleared(tmp_path: Path) -> None:
     values = read_env_values(env)
     assert values["LLM_MODEL"] == ""
     assert values["LLM_URL"] == "https://example.test/v1"
+
+
+async def test_navigation_lists_destinations_in_approved_order(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        html = (await client.get("/")).text
+    nav = html[html.index("<nav"):html.index("</nav>")]
+    hrefs = ['href="/status"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/advanced"']
+    positions = [nav.index(href) for href in hrefs]
+    assert positions == sorted(positions)
+    assert 'aria-current="page"' in nav
+
+
+async def test_home_assistant_page_renders_connection_keywords_and_cache(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        page = await client.get("/home-assistant")
+    assert page.status_code == 200
+    for field_name in ("ha_url", "ha_token", "ha_only", "on_words", "off_words", "open_words", "close_words", "generic_words"):
+        assert f'name="{field_name}"' in page.text
+    assert 'action="/settings/home-assistant"' in page.text
+    assert 'action="/ha/refresh?next=/home-assistant"' in page.text
+    assert "Refresh HA entities" in page.text
+    assert "not set" in page.text
+
+
+async def test_advanced_page_renders_audio_logging_restart_and_effective_limits(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        page = await client.get("/advanced")
+    assert page.status_code == 200
+    for field_name in ("output_sample_rate", "silence_seconds", "speech_threshold", "log_level"):
+        assert f'name="{field_name}"' in page.text
+    for field_name in ("pi_agent_url", "ha_url", "satellite_host"):
+        assert f'name="{field_name}"' not in page.text
+    assert 'action="/settings/advanced"' in page.text
+    assert 'action="/restart?next=/advanced"' in page.text
+    assert "Effective service limits" in page.text
+    for label in ("Request timeout", "Max capture seconds", "Reconnect initial", "Reconnect max"):
+        assert label in page.text
+    assert "TOML file or environment" in page.text
+
+
+async def test_scoped_home_assistant_and_advanced_saves(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        response = await client.post(
+            "/settings/home-assistant",
+            data={"ha_url": "http://ha.example:8123", "ha_only": "false", "on_words": "turn on"},
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/home-assistant?saved=1"
+        response = await client.post(
+            "/settings/advanced",
+            data={"output_sample_rate": "48000", "silence_seconds": "1.2", "speech_threshold": "750", "log_level": "DEBUG"},
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/advanced?saved=1"
+    settings = load_settings(str(cfg), environ={})
+    assert settings.ha_url == "http://ha.example:8123"
+    assert settings.ha_only is False
+    assert settings.ha_on_words == ("turn on",)
+    assert settings.output_sample_rate == 48000
+    assert settings.silence_seconds == 1.2
+    assert settings.speech_threshold == 750
+    assert settings.log_level == "DEBUG"
+
+
+async def test_advanced_validation_error_rerenders_advanced_page(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/advanced", data={"silence_seconds": "not-a-number"})
+    assert response.status_code == 422
+    assert 'action="/settings/advanced"' in response.text
+    assert 'action="/settings/general"' not in response.text
+    assert "Advanced" in response.text
+
+
+async def test_home_assistant_validation_error_rerenders_home_assistant_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HASS_TOKEN", raising=False)
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/settings/home-assistant", data={"ha_only": "true"})
+    assert response.status_code == 422
+    assert "HASS_TOKEN" in response.text
+    assert 'action="/settings/home-assistant"' in response.text
+    assert '<option value="true" selected>' in response.text
+    assert 'action="/settings/general"' not in response.text
+
+
+async def test_refresh_and_restart_redirect_to_the_requesting_page(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
+    ) as client:
+        refresh = await client.post("/ha/refresh?next=/home-assistant")
+        restart = await client.post("/restart?next=/advanced")
+        unsafe = await client.post("/ha/refresh?next=https://evil.example")
+    assert refresh.headers["location"] == "/home-assistant?ha=missing"
+    assert restart.headers["location"] == "/advanced?restart=unavailable"
+    assert unsafe.headers["location"] == "/?ha=missing"

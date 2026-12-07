@@ -65,6 +65,11 @@ def _prompt_override(value: Any) -> Any:
     return value
 
 
+def _wants_json(request: Request) -> bool:
+    """True when the caller (the chat fetch) prefers a JSON response over a redirect."""
+    return "application/json" in request.headers.get("accept", "").lower()
+
+
 def _page(items: Sequence[Any], request: Request, parameter: str, *, size: int = 10, latest: bool = False) -> dict[str, Any]:
     total = len(items)
     pages = max(1, (total + size - 1) // size)
@@ -154,14 +159,24 @@ def parse_session_turns(log_lines: Sequence[str]) -> list[dict[str, str]]:
             continue
         if not isinstance(payload, Mapping):
             continue
+        event = payload.get("event")
+        if event == "ui_reset":
+            turns.clear()
+            continue
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             continue
-        event = payload.get("event")
         if event in ("stt_transcript", "ui_prompt"):
-            turns.append({"role": "user", "text": text.strip()})
+            role = "user"
         elif event in ("pi_response", "ui_response"):
-            turns.append({"role": "assistant", "text": text.strip()})
+            role = "assistant"
+        else:
+            continue
+        turn = {"role": role, "text": text.strip()}
+        timestamp = payload.get("timestamp")
+        if isinstance(timestamp, str) and timestamp.strip():
+            turn["timestamp"] = timestamp.strip()
+        turns.append(turn)
     return turns
 
 
@@ -228,6 +243,30 @@ def _load_values_for_view(config_file: Path) -> tuple[dict[str, dict[str, Any]],
     except ConfigError as exc:
         return default_non_secret_values(), str(exc)
 
+
+_HA_STATUS_MESSAGES = {
+    "refreshed": "Home Assistant entities refreshed.",
+    "failed": "Home Assistant refresh failed. Check the HA URL and token.",
+    "missing": "Set the Home Assistant URL and token before refreshing.",
+}
+
+_REDIRECT_PAGES = frozenset({"/", "/home-assistant", "/advanced", "/device", "/voices"})
+
+
+def _redirect_base(next_path: str) -> str:
+    """Only redirect back to known local pages, never to an arbitrary URL."""
+    return next_path if next_path in _REDIRECT_PAGES else "/"
+
+
+def _restart_status(restart: str, detail: str = "") -> tuple[str | None, bool]:
+    """Map the restart query flag to a UI message and an error flag."""
+    if restart == "done":
+        return "Satellite restart requested. It reconnects in a few seconds.", False
+    if restart == "unavailable":
+        return "Restart is not available from this UI instance. Restart the container instead.", True
+    if restart == "error":
+        return detail or "Satellite restart failed.", True
+    return None, False
 
 _SHARED_RING_HANDLER = LogRingHandler(maxlen=MAX_LOG_LINES)
 
@@ -452,7 +491,8 @@ def create_app(
     @app.middleware("http")
     async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
         if request.method == "POST" and request.url.path in {
-            "/settings", "/settings/device", "/settings/voice", "/settings/general", "/ha/refresh", "/restart"
+            "/settings", "/settings/device", "/settings/voice", "/settings/general",
+            "/settings/home-assistant", "/settings/advanced", "/ha/refresh", "/restart"
         } and _cross_origin(request):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
         return await call_next(request)
@@ -468,6 +508,7 @@ def create_app(
         ha_status_error: bool = False,
         restart_status: str | None = None,
         restart_status_error: bool = False,
+        page: str = "conversation",
     ) -> Response:
         # Submitted form values are strings; Jinja treats even "false" as true.
         view_values = {section: dict(items) for section, items in values.items()}
@@ -491,8 +532,24 @@ def create_app(
         view_values["pi"]["system_prompt"] = (
             view_values["pi"].get("system_prompt") or VOICE_PROMPT_TEMPLATE
         )
+        effective: dict[str, Any] | None = None
+        effective_error: str | None = None
+        if page == "advanced":
+            environ = dict(os.environ)
+            environ.update(read_env_values(env_file))
+            try:
+                effective_settings = load_settings(str(config_file), environ=environ)
+            except ConfigError as exc:
+                effective_error = str(exc)
+            else:
+                effective = {
+                    "request_timeout": effective_settings.request_timeout,
+                    "max_capture_seconds": effective_settings.max_capture_seconds,
+                    "reconnect_initial": effective_settings.reconnect_initial,
+                    "reconnect_max": effective_settings.reconnect_max,
+                }
         context = {
-            "active_page": "settings",
+            "active_page": page,
             "values": view_values,
             "sample_rates": sample_rates,
             "log_levels": LOG_LEVEL_CHOICES,
@@ -507,6 +564,8 @@ def create_app(
             "restart_status": restart_status,
             "restart_status_error": restart_status_error,
             "restart_available": restart_service is not None,
+            "effective": effective,
+            "effective_error": effective_error,
             "ha_cache": {
                 "count": cache_status.count,
                 "updated": (
@@ -516,9 +575,14 @@ def create_app(
                 ),
             },
         }
+        template = {
+            "conversation": "settings.html",
+            "home-assistant": "home_assistant.html",
+            "advanced": "advanced.html",
+        }[page]
         return templates.TemplateResponse(
             request,
-            "settings.html",
+            template,
             context,
             status_code=status_code,
             headers=_NO_STORE_HEADERS,
@@ -532,39 +596,55 @@ def create_app(
     async def settings_page(request: Request, saved: bool = False, ha: str = "", restart: str = "",
                             detail: str = "") -> Response:
         values, error = _load_values_for_view(config_file)
-        ha_status = {
-            "refreshed": "Home Assistant entities refreshed.",
-            "failed": "Home Assistant refresh failed. Check the HA URL and token.",
-            "missing": "Set the Home Assistant URL and token before refreshing.",
-        }.get(ha)
-        restart_status = None
-        restart_status_error = restart == "error"
-        if restart == "done":
-            restart_status = "Satellite restart requested. It reconnects in a few seconds."
-        elif restart == "unavailable":
-            restart_status = "Restart is not available from this UI instance. Restart the container instead."
-            restart_status_error = True
-        elif restart == "error":
-            restart_status = detail or "Satellite restart failed."
+        restart_status, restart_status_error = _restart_status(restart, detail)
         return _render_settings(
             request,
             values=values,
             saved=saved,
             error=error,
-            ha_status=ha_status,
+            ha_status=_HA_STATUS_MESSAGES.get(ha),
             ha_status_error=ha in ("failed", "missing"),
             restart_status=restart_status,
             restart_status_error=restart_status_error,
         )
 
+    @app.get("/home-assistant", response_class=HTMLResponse)
+    async def home_assistant_page(request: Request, saved: bool = False, ha: str = "") -> Response:
+        values, error = _load_values_for_view(config_file)
+        return _render_settings(
+            request,
+            values=values,
+            saved=saved,
+            error=error,
+            ha_status=_HA_STATUS_MESSAGES.get(ha),
+            ha_status_error=ha in ("failed", "missing"),
+            page="home-assistant",
+        )
+
+    @app.get("/advanced", response_class=HTMLResponse)
+    async def advanced_page(request: Request, saved: bool = False, restart: str = "",
+                            detail: str = "") -> Response:
+        values, error = _load_values_for_view(config_file)
+        restart_status, restart_status_error = _restart_status(restart, detail)
+        return _render_settings(
+            request,
+            values=values,
+            saved=saved,
+            error=error,
+            restart_status=restart_status,
+            restart_status_error=restart_status_error,
+            page="advanced",
+        )
+
     @app.post("/ha/refresh")
-    async def ha_refresh() -> Response:
+    async def ha_refresh(next: str = Query("")) -> Response:
+        target = _redirect_base(next)
         values, _ = _load_values_for_view(config_file)
         secrets = read_env_values(env_file)
         ha_url = os.environ.get("HASS_URL") or str(values["homeassistant"]["url"] or "")
         ha_token = secrets.get("HASS_TOKEN") or os.environ.get("HASS_TOKEN", "")
         if not ha_url or not ha_token:
-            return RedirectResponse(url="/?ha=missing", status_code=303, headers=_NO_STORE_HEADERS)
+            return RedirectResponse(url=f"{target}?ha=missing", status_code=303, headers=_NO_STORE_HEADERS)
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
             cache = HAEntityCache(
                 cache_path_for_config(config_file),
@@ -576,21 +656,22 @@ def create_app(
             try:
                 await cache.refresh()
             except (ServiceError, OSError):
-                return RedirectResponse(url="/?ha=failed", status_code=303, headers=_NO_STORE_HEADERS)
-        return RedirectResponse(url="/?ha=refreshed", status_code=303, headers=_NO_STORE_HEADERS)
+                return RedirectResponse(url=f"{target}?ha=failed", status_code=303, headers=_NO_STORE_HEADERS)
+        return RedirectResponse(url=f"{target}?ha=refreshed", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.post("/restart")
-    async def restart_satellite() -> Response:
+    async def restart_satellite(next: str = Query("")) -> Response:
+        target = _redirect_base(next)
         if restart_service is None:
-            return RedirectResponse(url="/?restart=unavailable", status_code=303, headers=_NO_STORE_HEADERS)
+            return RedirectResponse(url=f"{target}?restart=unavailable", status_code=303, headers=_NO_STORE_HEADERS)
         detail = restart_service()
         if detail:
             return RedirectResponse(
-                url="/?restart=error&detail=" + quote(detail),
+                url=f"{target}?restart=error&detail=" + quote(detail),
                 status_code=303,
                 headers=_NO_STORE_HEADERS,
             )
-        return RedirectResponse(url="/?restart=done", status_code=303, headers=_NO_STORE_HEADERS)
+        return RedirectResponse(url=f"{target}?restart=done", status_code=303, headers=_NO_STORE_HEADERS)
 
     @app.post("/settings")
     async def save_settings(
@@ -725,7 +806,7 @@ def create_app(
         controls_page = _page(controls, request, "page")
         return templates.TemplateResponse(
             request, "device.html",
-            {"active_page": "device", "controls": controls_page["items"], "controls_page": controls_page,
+            {"active_page": "satellite", "controls": controls_page["items"], "controls_page": controls_page,
              "values": values, "secret_status": _secret_status(), "saved": saved, "error": error,
              "status": {"sent": "Command submitted.", "failed": "Unable to submit the command."}.get(status)},
             status_code=status_code, headers=_NO_STORE_HEADERS,
@@ -773,7 +854,7 @@ def create_app(
             request,
             "voices.html",
             {
-                "active_page": "voices",
+                "active_page": "speech",
                 "values": values,
                 "secret_status": _secret_status(),
                 "saved": saved,
@@ -819,12 +900,24 @@ def create_app(
                         "output_sample_rate": ("service", "output_sample_rate"),
                         "silence_seconds": ("service", "silence_seconds"),
                         "speech_threshold": ("service", "speech_threshold"), "log_level": ("service", "log_level")},
+            "home-assistant": {"ha_url": ("homeassistant", "url"),
+                               "ha_only": ("homeassistant", "only"),
+                               "on_words": ("homeassistant", "on_words"),
+                               "off_words": ("homeassistant", "off_words"),
+                               "open_words": ("homeassistant", "open_words"),
+                               "close_words": ("homeassistant", "close_words"),
+                               "generic_words": ("homeassistant", "generic_words")},
+            "advanced": {"output_sample_rate": ("service", "output_sample_rate"),
+                         "silence_seconds": ("service", "silence_seconds"),
+                         "speech_threshold": ("service", "speech_threshold"),
+                         "log_level": ("service", "log_level")},
         }
         secrets = {"device": {"satellite_noise_psk": "SATELLITE_NOISE_PSK", "ha_token": "HASS_TOKEN"},
                    "voice": {"stt_api_key": "STT_API_KEY", "tts_api_key": "TTS_API_KEY"},
                    "general": {"llm_api_key": "LLM_API_KEY",
                                "tavily_api_key": "TAVILY_API_KEY",
-                               "brave_search_api_key": "BRAVE_SEARCH_API_KEY"}}
+                               "brave_search_api_key": "BRAVE_SEARCH_API_KEY"},
+                   "home-assistant": {"ha_token": "HASS_TOKEN"}}
         if scope not in fields:
             return Response(status_code=404, headers=_NO_STORE_HEADERS)
         form = await request.form()
@@ -837,7 +930,7 @@ def create_app(
                 values["pi"].get("system_prompt")
             )
         runtime = {"general": {"llm_url": "LLM_URL", "llm_model": "LLM_MODEL"}}
-        updates = {key: form[name] for name, key in secrets[scope].items()
+        updates = {key: form[name] for name, key in secrets.get(scope, {}).items()
                    if name in form and isinstance(form[name], str)}
         runtime_updates = {key: form[name] for name, key in runtime.get(scope, {}).items()
                            if name in form and isinstance(form[name], str)}
@@ -846,13 +939,14 @@ def create_app(
                 raise ConfigError(load_error)
             validate_env_values(updates)
             validate_env_values(runtime_updates)
-            # The satellite entrypoint loads only secrets from the env file.
-            file_secrets = read_env_values(env_file)
-            token = file_secrets.get("HASS_TOKEN", os.environ.get("HASS_TOKEN", ""))
-            token = updates.get("HASS_TOKEN", "").strip() or token
-            effective_mode = os.environ.get("HASS_ONLY", values["homeassistant"]["only"])
-            if str(effective_mode).strip().lower() in ("true", "1", "yes", "on") and not token.strip():
-                raise ConfigError("HASS_TOKEN is required in Home Assistant-only mode")
+            if scope in {"general", "device", "voice", "home-assistant"}:
+                # The satellite entrypoint loads only secrets from the env file.
+                file_secrets = read_env_values(env_file)
+                token = file_secrets.get("HASS_TOKEN", os.environ.get("HASS_TOKEN", ""))
+                token = updates.get("HASS_TOKEN", "").strip() or token
+                effective_mode = os.environ.get("HASS_ONLY", values["homeassistant"]["only"])
+                if str(effective_mode).strip().lower() in ("true", "1", "yes", "on") and not token.strip():
+                    raise ConfigError("HASS_TOKEN is required in Home Assistant-only mode")
             write_settings_toml(config_file, values)
             write_env_secrets(env_file, updates)
             write_env_runtime(env_file, runtime_updates)
@@ -861,9 +955,16 @@ def create_app(
                 return await _render_device(request, values=values, error=str(exc), status_code=422)
             if scope == "voice":
                 return await _render_voices(request, values=values, error=str(exc), status_code=422)
+            if scope == "home-assistant":
+                return _render_settings(request, values=values, error=str(exc), status_code=422,
+                                        page="home-assistant")
+            if scope == "advanced":
+                return _render_settings(request, values=values, error=str(exc), status_code=422,
+                                        page="advanced")
             return _render_settings(request, values=values, error=str(exc), status_code=422)
         return RedirectResponse(url={"device": "/device?saved=1", "voice": "/voices?saved=1",
-                                     "general": "/?saved=1"}[scope], status_code=303,
+                                     "general": "/?saved=1", "home-assistant": "/home-assistant?saved=1",
+                                     "advanced": "/advanced?saved=1"}[scope], status_code=303,
                                 headers=_NO_STORE_HEADERS)
 
     @app.post("/voices/preview")
@@ -913,30 +1014,79 @@ def create_app(
             headers=_NO_STORE_HEADERS,
         )
 
+    def _status_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+
     @app.post("/session/send")
-    async def session_send(text: str = Form("")) -> Response:
+    async def session_send(request: Request, text: str = Form("")) -> Response:
+        wants_json = _wants_json(request)
         message = text.strip()
         if not message:
-            return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "Message is required"}, status_code=400, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
         environ = dict(os.environ)
         environ.update(read_env_values(env_file))
         try:
             settings = load_settings(str(config_file), environ=environ)
         except ConfigError as exc:
             append_session_log(resolved_log_path, "ui_error", f"Config error: {exc}")
-            return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "Configuration error"}, status_code=500, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
 
+        if not settings.pi_agent_url:
+            append_session_log(resolved_log_path, "ui_error", "Pi agent is not configured")
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "Pi agent is not configured"}, status_code=503, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
         append_session_log(resolved_log_path, "ui_prompt", message)
         chat = PiChat(settings.pi_agent_url, settings.request_timeout)
         try:
             reply = await chat.complete(message)
         except ServiceError as exc:
             append_session_log(resolved_log_path, "ui_error", f"Agent error: {exc}")
-            return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+            if wants_json:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=502, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
         finally:
             await chat.aclose()
         append_session_log(resolved_log_path, "ui_response", reply)
-        return RedirectResponse(url="/status", status_code=303, headers=_NO_STORE_HEADERS)
+        if wants_json:
+            return JSONResponse({"ok": True, "reply": reply}, headers=_NO_STORE_HEADERS)
+        return _status_redirect()
+
+    @app.post("/session/reset")
+    async def session_reset(request: Request) -> Response:
+        wants_json = _wants_json(request)
+        environ = dict(os.environ)
+        environ.update(read_env_values(env_file))
+        try:
+            settings = load_settings(str(config_file), environ=environ)
+        except ConfigError as exc:
+            append_session_log(resolved_log_path, "ui_error", f"Config error: {exc}")
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "Configuration error"}, status_code=500, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
+        if not settings.pi_agent_url:
+            append_session_log(resolved_log_path, "ui_error", "Pi agent is not configured")
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "Pi agent is not configured"}, status_code=503, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
+        chat = PiChat(settings.pi_agent_url, settings.request_timeout)
+        try:
+            session_id = await chat.reset()
+        except ServiceError as exc:
+            append_session_log(resolved_log_path, "ui_error", f"Agent error: {exc}")
+            if wants_json:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=502, headers=_NO_STORE_HEADERS)
+            return _status_redirect()
+        finally:
+            await chat.aclose()
+        append_session_log(resolved_log_path, "ui_reset", session_id)
+        if wants_json:
+            return JSONResponse({"ok": True, "id": session_id}, headers=_NO_STORE_HEADERS)
+        return _status_redirect()
 
     @app.get("/status", response_class=HTMLResponse)
     async def status_page(

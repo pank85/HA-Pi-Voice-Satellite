@@ -99,53 +99,71 @@ export async function openConversation({
   });
   await loader.reload();
 
-  const { session } = await createAgentSession({
-    cwd,
-    agentDir,
-    modelRuntime: models,
-    model,
-    sessionManager: SessionManager.continueRecent(cwd, directory),
-    resourceLoader: loader,
-    tools,
-  });
-
+  let session;
+  let unsubscribe;
   let lastAssistantText = '';
-  const unsubscribe = session.subscribe((event) => {
-    if (event.type === 'message_end' && event.message?.role === 'assistant') {
-      lastAssistantText = messageText(event.message);
-    }
-  });
+
+  const openSession = async (sessionManager) => {
+    ({ session } = await createAgentSession({
+      cwd,
+      agentDir,
+      modelRuntime: models,
+      model,
+      sessionManager,
+      resourceLoader: loader,
+      tools,
+    }));
+    unsubscribe = session.subscribe((event) => {
+      if (event.type === 'message_end' && event.message?.role === 'assistant') {
+        lastAssistantText = messageText(event.message);
+      }
+    });
+    return session;
+  };
+
+  await openSession(SessionManager.continueRecent(cwd, directory));
 
   let pending = Promise.resolve();
-  const complete = (text, requestId, extraInstructions) => {
-    const run = async () => {
-      if (typeof text !== 'string' || !text.trim()) throw new Error('text must be a non-empty string');
-      if (requestId && Object.hasOwn(requests, requestId)) return requests[requestId];
-      turnInstructions = typeof extraInstructions === 'string' ? extraInstructions : '';
-      lastAssistantText = '';
-      try {
-        await session.prompt(text.trim());
-      } finally {
-        turnInstructions = '';
-      }
-      const answer = lastAssistantText.trim();
-      if (!answer) throw new Error('Pi returned an empty response');
-      if (requestId) {
-        delete requests[requestId];
-        requests[requestId] = answer;
-        saveRequests(directory, requests);
-      }
-      return answer;
-    };
+  const enqueue = (run) => {
     const result = pending.then(run);
     pending = result.catch(() => {});
     return result;
   };
+  const complete = (text, requestId, extraInstructions) => enqueue(async () => {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('text must be a non-empty string');
+    if (requestId && Object.hasOwn(requests, requestId)) return requests[requestId];
+    turnInstructions = typeof extraInstructions === 'string' ? extraInstructions : '';
+    lastAssistantText = '';
+    try {
+      await session.prompt(text.trim());
+    } finally {
+      turnInstructions = '';
+    }
+    const answer = lastAssistantText.trim();
+    if (!answer) throw new Error('Pi returned an empty response');
+    if (requestId) {
+      delete requests[requestId];
+      requests[requestId] = answer;
+      saveRequests(directory, requests);
+    }
+    return answer;
+  });
+  const reset = () => enqueue(async () => {
+    unsubscribe();
+    session.dispose();
+    for (const key of Object.keys(requests)) delete requests[key];
+    saveRequests(directory, requests);
+    await openSession(SessionManager.create(cwd, directory));
+    return session.sessionId;
+  });
 
   return {
-    id: session.sessionId,
+    get id() {
+      return session.sessionId;
+    },
     tools: () => session.getActiveToolNames(),
     complete,
+    reset,
     close: async () => {
       await pending;
       unsubscribe();

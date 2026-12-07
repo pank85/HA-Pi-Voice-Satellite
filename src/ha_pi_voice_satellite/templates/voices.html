@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% from "_pagination.html" import pager %}
-{% block title %}Voices - HA Pi Voice Satellite{% endblock %}
+{% block title %}Speech - HA Pi Voice Satellite{% endblock %}
 {% block content %}
-<h1>Voice</h1><p class="hint">Configure speech services and manage local voices.</p>
+<h1>Speech</h1><p class="hint">Configure speech services and manage local voices.</p>
 {% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
 {% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
 <form action="/settings/voice" method="post" autocomplete="off">
@@ -53,7 +53,7 @@
     }
   </script>
   {% if downloaded %}
-    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Voice &rarr; TTS voice, then restart the satellite service to apply the change.</div>
+    <div class="alert alert-ok">Voice <strong>{{ downloaded }}</strong> downloaded. Select it in Speech &rarr; TTS voice, then restart the satellite service to apply the change.</div>
   {% endif %}
   {% if not local_piper %}
     <div class="alert alert-err">A remote TTS endpoint is selected; previews require local Piper.</div>
@@ -71,7 +71,7 @@
           <button type="button" class="voice-preview" data-voice="{{ voice }}">Preview</button>
         {% endfor %}
       </div>
-      <p class="hint">Active voice (Voice &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
+      <p class="hint">Active voice (Speech &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
       {{ pager(installed_page, 'installed voices', 'installed_page') }}
     {% else %}
       <p class="hint">No voices found in {{ voices_dir or "the voices directory" }}.</p>

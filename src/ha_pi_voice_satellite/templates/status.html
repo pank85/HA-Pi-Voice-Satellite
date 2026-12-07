@@ -16,33 +16,57 @@
     </p>
   </section>
 
-  <section class="card" id="session_page">
-    <h2>Session (prompt / response)</h2>
-    <form method="post" action="/session/send" class="session-form">
-      <label for="session-text">Message to Pi</label>
-      <input id="session-text" name="text" type="text" placeholder="Γράψε στο ίδιο Pi session..." required>
-      <button type="submit">Send</button>
-    </form>
-    <p class="hint">
-      The message goes to the same Pi agent session the satellite talks to,
-      so voice and typed turns share one conversation.
-    </p>
-    {% if session_turns %}
-      <div class="chat">
+  <section class="card chat-card" id="session_page">
+    <div class="chat-head">
+      <div>
+        <h2>Conversation</h2>
+        <p class="hint chat-subtitle">
+          <span class="badge badge-muted">Shared</span>
+          Same Pi session as the satellite.
+        </p>
+      </div>
+      <form method="post" action="/session/reset" class="reset-form" id="reset-form">
+        <button type="submit" class="button-secondary">New conversation</button>
+      </form>
+    </div>
+
+    <div class="chat" id="chat-transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="false" tabindex="0">
+      {% if session_turns %}
         {% for turn in session_turns %}
           <div class="msg msg-{{ turn.role }}">
-            <span class="msg-role">{{ "You" if turn.role == "user" else "Pi" }}</span>
+            <div class="msg-meta">
+              <span class="avatar" aria-hidden="true">{{ "Y" if turn.role == "user" else "P" }}</span>
+              <span class="msg-role">{{ "You" if turn.role == "user" else "Pi" }}</span>
+              {% if turn.timestamp and turn.timestamp|length >= 16 %}
+                <time class="msg-time" datetime="{{ turn.timestamp }}">{{ turn.timestamp[11:16] }}</time>
+              {% endif %}
+            </div>
             <div class="msg-text">{{ turn.text }}</div>
           </div>
         {% endfor %}
-      </div>
-      {{ pager(session_page, 'conversation', 'session_page') }}
-    {% else %}
-      <p class="hint">
-        No conversation yet. Talk to the satellite and the transcript plus the
-        Pi reply will appear here.
-      </p>
-    {% endif %}
+      {% endif %}
+      <p class="chat-empty" id="chat-empty"{% if session_turns %} hidden{% endif %}>No conversation yet. Talk to the satellite or send a message below.</p>
+    </div>
+
+    <div class="chat-jump" id="chat-jump" hidden>
+      <button type="button" id="jump-latest">Jump to latest</button>
+    </div>
+
+    <div class="chat-error" id="chat-error" role="alert"></div>
+
+    <form method="post" action="/session/send" class="chat-composer" id="chat-form">
+      <label for="session-text" class="sr-only">Message to Pi</label>
+      <textarea id="session-text" name="text" rows="1" placeholder="Message Pi…" required></textarea>
+      <button type="submit" id="chat-send" class="chat-send" aria-label="Send message">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M12 19V5"/>
+          <path d="m5 12 7-7 7 7"/>
+        </svg>
+      </button>
+    </form>
+    <p class="hint chat-hint">Enter to send · Shift+Enter for a new line</p>
+
+    {% if session_turns %}{{ pager(session_page, 'conversation', 'session_page') }}{% endif %}
   </section>
 
   <section class="card" id="log_page">
@@ -60,4 +84,169 @@
       <p class="hint">No log lines available yet.</p>
     {% endif %}
   </section>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const form = document.getElementById('chat-form');
+  if (!form) return;
+  const input = document.getElementById('session-text');
+  const send = document.getElementById('chat-send');
+  const transcript = document.getElementById('chat-transcript');
+  const errorBox = document.getElementById('chat-error');
+  const jump = document.getElementById('chat-jump');
+  const resetForm = document.getElementById('reset-form');
+  const empty = document.getElementById('chat-empty');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const MAX_ROWS = 5;
+
+  const nearBottom = () => transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
+  const scrollToLatest = () => transcript.scrollTo({ top: transcript.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  const showError = (message) => { errorBox.textContent = message; };
+  const clearError = () => { errorBox.textContent = ''; };
+
+  const resize = () => {
+    input.style.height = 'auto';
+    const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || 20;
+    input.style.height = Math.min(input.scrollHeight, lineHeight * MAX_ROWS + 16) + 'px';
+  };
+
+  const makeMessage = (role, text) => {
+    const row = document.createElement('div');
+    row.className = 'msg msg-' + role;
+    const meta = document.createElement('div');
+    meta.className = 'msg-meta';
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = role === 'user' ? 'Y' : 'P';
+    const name = document.createElement('span');
+    name.className = 'msg-role';
+    name.textContent = role === 'user' ? 'You' : 'Pi';
+    const time = document.createElement('time');
+    time.className = 'msg-time';
+    const now = new Date();
+    time.dateTime = now.toISOString();
+    time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    meta.append(avatar, name, time);
+    const body = document.createElement('div');
+    body.className = 'msg-text';
+    body.textContent = text;
+    row.append(meta, body);
+    return row;
+  };
+
+  let typing = null;
+  const showTyping = () => {
+    typing = document.createElement('div');
+    typing.className = 'msg msg-assistant typing';
+    typing.setAttribute('role', 'status');
+    typing.setAttribute('aria-label', 'Pi is replying');
+    for (let index = 0; index < 3; index += 1) {
+      const dot = document.createElement('span');
+      dot.className = 'typing-dot';
+      typing.append(dot);
+    }
+    transcript.append(typing);
+  };
+
+  const append = (node) => {
+    if (empty) empty.hidden = true;
+    transcript.append(node);
+  };
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    clearError();
+    const wasNearBottom = nearBottom();
+    append(makeMessage('user', text));
+    input.value = '';
+    resize();
+    showTyping();
+    send.disabled = true;
+    const resetButton = resetForm ? resetForm.querySelector('button') : null;
+    if (resetButton) resetButton.disabled = true;
+    transcript.setAttribute('aria-busy', 'true');
+    if (wasNearBottom) scrollToLatest(); else jump.hidden = false;
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: new URLSearchParams({ text }).toString(),
+      });
+      let data = null;
+      try { data = await response.json(); } catch { data = null; }
+      if (!response.ok || !data || data.ok !== true) {
+        throw new Error((data && data.error) || 'The agent could not answer. Try again.');
+      }
+      append(makeMessage('assistant', data.reply));
+    } catch (error) {
+      showError(error instanceof TypeError ? 'Cannot reach the agent. Check the service and try again.' : (error.message || 'The agent could not answer. Try again.'));
+      input.value = text;
+      resize();
+    } finally {
+      if (typing) { typing.remove(); typing = null; }
+      send.disabled = false;
+      if (resetButton) resetButton.disabled = false;
+      transcript.setAttribute('aria-busy', 'false');
+      if (nearBottom()) scrollToLatest(); else jump.hidden = false;
+      input.focus();
+    }
+  });
+
+  input.addEventListener('input', resize);
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.isComposing || event.keyCode === 229 || event.repeat) return;
+    event.preventDefault();
+    form.requestSubmit();
+  });
+
+  transcript.addEventListener('scroll', () => {
+    if (nearBottom()) jump.hidden = true;
+  });
+  jump.addEventListener('click', () => {
+    scrollToLatest();
+    jump.hidden = true;
+    input.focus();
+  });
+
+  if (resetForm) {
+    resetForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!window.confirm('Start a new conversation? The current transcript will be cleared from this page.')) return;
+      clearError();
+      const button = resetForm.querySelector('button');
+      if (button) button.disabled = true;
+      send.disabled = true;
+      try {
+        const response = await fetch(resetForm.action, { method: 'POST', headers: { Accept: 'application/json' } });
+        let data = null;
+        try { data = await response.json(); } catch { data = null; }
+        if (!response.ok || !data || data.ok !== true) {
+          throw new Error((data && data.error) || 'Could not start a new conversation.');
+        }
+        transcript.replaceChildren();
+        if (empty) {
+          empty.hidden = false;
+          transcript.append(empty);
+        }
+        jump.hidden = true;
+        input.value = '';
+        resize();
+        input.focus();
+      } catch (error) {
+        showError(error instanceof TypeError ? 'Cannot reach the agent. Check the service and try again.' : (error.message || 'Could not start a new conversation.'));
+      } finally {
+        if (button) button.disabled = false;
+        send.disabled = false;
+      }
+    });
+  }
+
+  resize();
+})();
+</script>
 {% endblock %}

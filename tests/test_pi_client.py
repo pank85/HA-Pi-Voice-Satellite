@@ -99,3 +99,56 @@ async def test_ui_saves_pi_url_and_sends_session_turns_to_pi(tmp_path, monkeypat
     assert saved.status_code == 303
     assert calls == {'base_url': 'http://agent:8091', 'text': 'γεια', 'closed': True}
     assert load_settings(str(cfg_path), environ={}).pi_agent_url == 'http://other:8091'
+
+
+@pytest.mark.asyncio
+async def test_pi_client_reset_returns_the_new_session_id():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        assert request.method == 'POST'
+        assert str(request.url) == 'http://agent:8091/reset'
+        return httpx.Response(200, json={'id': '  session-2  '})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        chat = PiChat('http://agent:8091/', 5, http)
+        assert await chat.reset() == 'session-2'
+        assert len(requests) == 1
+        await chat.aclose()
+        assert not http.is_closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'response',
+    [
+        httpx.Response(200, json={}),
+        httpx.Response(200, json={'id': ''}),
+        httpx.Response(200, json={'id': 42}),
+        httpx.Response(200, text='not json'),
+    ],
+)
+async def test_pi_client_reset_rejects_invalid_payloads(response):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: response)) as http:
+        with pytest.raises(ServiceError) as error:
+            await PiChat('http://agent', 5, http).reset()
+        assert error.value.stage == 'pi'
+
+
+@pytest.mark.asyncio
+async def test_pi_client_reset_sanitizes_errors():
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500, text='secret'))) as http:
+        with pytest.raises(ServiceError) as error:
+            await PiChat('http://agent', 5, http).reset()
+        assert error.value.stage == 'pi'
+        assert 'secret' not in str(error.value)
+
+    def timeout(request):
+        raise httpx.ReadTimeout('secret timeout', request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as http:
+        with pytest.raises(ServiceError) as error:
+            await PiChat('http://agent', 5, http).reset()
+        assert error.value.stage == 'pi'
+        assert 'secret' not in str(error.value)

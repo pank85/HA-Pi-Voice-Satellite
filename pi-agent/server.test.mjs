@@ -4,7 +4,11 @@ import { createAgentServer, mergeRuntimeEnv } from './server.mjs';
 
 test('private API validates and forwards a turn', async () => {
   const calls = [];
-  const server = createAgentServer({ complete: async (...args) => { calls.push(args); return 'reply'; } });
+  const resets = [];
+  const server = createAgentServer({
+    complete: async (...args) => { calls.push(args); return 'reply'; },
+    reset: async () => { resets.push('reset'); return 'session-2'; },
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -12,6 +16,11 @@ test('private API validates and forwards a turn', async () => {
     const response = await fetch(`${base}/turn`, { method: 'POST', body: JSON.stringify({ text: 'Hello', requestId: 'one' }) });
     assert.deepEqual(await response.json(), { text: 'reply' });
     assert.deepEqual(calls, [['Hello', 'one', undefined]]);
+    const resetResponse = await fetch(`${base}/reset`, { method: 'POST' });
+    assert.equal(resetResponse.status, 200);
+    assert.deepEqual(await resetResponse.json(), { id: 'session-2' });
+    assert.deepEqual(resets, ['reset']);
+    assert.equal((await fetch(`${base}/reset`)).status, 404);
     assert.equal((await fetch(`${base}/turn`, { method: 'POST', body: '{}' })).status, 400);
     assert.equal((await fetch(`${base}/turn`, { method: 'POST', body: '{' })).status, 400);
     assert.equal((await fetch(`${base}/turn`, { method: 'POST', body: 'x'.repeat(65537) })).status, 413);

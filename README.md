@@ -28,7 +28,8 @@ ESPHome satellite
 - `src/ha_pi_voice_satellite/` is the audio, pipeline, satellite client, web UI
   and configuration code.
 - `pi-agent/` is the Pi conversation runtime: `POST /turn` runs one prompt in
-  a durable session; `GET /health` reports liveness.
+  a durable session; `POST /reset` starts a fresh session; `GET /health` reports
+  liveness.
 - `deploy/docker-compose.yml` runs one app container that starts the Pi agent,
   the web UI, the Piper bridge and the satellite. The app reaches Pi at
   `http://127.0.0.1:8091`; only speech services (and optionally Home Assistant)
@@ -91,7 +92,8 @@ the volume and its backups.
 - **Settings** (`/`): conversation mode, Pi agent URL, reply language, system
   prompt, LLM URL/model/API key, web-search keys, audio and service
   settings.
-- **Status** (`/status`): service status, session text and logs.
+- **Status** (`/status`): service status, the shared conversation (with a
+  "New conversation" reset that starts a fresh Pi session), and logs.
 
 Each settings form merges its own fields into the existing configuration;
 omitted fields and blank secrets are preserved. Validation failures do not save

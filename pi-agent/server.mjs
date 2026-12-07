@@ -14,6 +14,14 @@ export function createAgentServer(conversation) {
       res.end(JSON.stringify(body));
     };
     if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true });
+    if (req.method === 'POST' && req.url === '/reset') {
+      try {
+        return send(200, { id: await conversation.reset() });
+      } catch (error) {
+        console.error('Pi reset failed');
+        return send(502, { error: 'agent request failed' });
+      }
+    }
     if (req.method !== 'POST' || req.url !== '/turn') return send(404, { error: 'not found' });
     const chunks = [];
     let size = 0;

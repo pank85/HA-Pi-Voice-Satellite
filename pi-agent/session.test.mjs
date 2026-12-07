@@ -89,3 +89,35 @@ test('per-turn instructions are appended to the Pi system prompt', async () => {
     await cleanup();
   }
 });
+
+test('reset starts a fresh conversation and drops the request replay cache', async () => {
+  const { directory, agentDir, faux, models, model, sessionDir, cleanup } = await fixture();
+  try {
+    faux.setResponses([
+      fauxAssistantMessage([fauxText('First reply')]),
+      fauxAssistantMessage([fauxText('Second reply')]),
+      fauxAssistantMessage([fauxText('Third reply')]),
+    ]);
+    const conversation = await openConversation({ sessionDir, cwd: directory, agentDir, models, model });
+    try {
+      const firstId = conversation.id;
+      assert.equal(await conversation.complete('Hello', 'turn-1'), 'First reply');
+      assert.equal(faux.state.callCount, 1);
+
+      const newId = await conversation.reset();
+      assert.equal(conversation.id, newId);
+      assert.notEqual(newId, firstId);
+      assert.equal(faux.state.callCount, 1);
+
+      // The old request id is no longer replayed from cache: the model runs again.
+      assert.equal(await conversation.complete('Hello again', 'turn-1'), 'Second reply');
+      assert.equal(faux.state.callCount, 2);
+      assert.equal(await conversation.complete('Fresh', 'turn-2'), 'Third reply');
+      assert.equal(faux.state.callCount, 3);
+    } finally {
+      await conversation.close();
+    }
+  } finally {
+    await cleanup();
+  }
+});

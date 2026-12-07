@@ -18,7 +18,7 @@ async def test_device_page_and_submission(tmp_path, monkeypatch):
         assert 'Wake word' in page.text and 'High' in page.text
         assert page.headers['cache-control'] == 'no-store'
         assert 'action="/settings/device"' in page.text
-        for name in ('satellite_host', 'satellite_port', 'satellite_noise_psk', 'ha_url', 'ha_token'):
+        for name in ('satellite_host', 'satellite_port', 'satellite_noise_psk'):
             assert f'name="{name}"' in page.text
         assert 'name="stt_uri"' not in page.text
         assert 'aria-current="page"' in page.text

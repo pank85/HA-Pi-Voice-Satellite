@@ -285,20 +285,90 @@
       .card { padding: 1.1rem; }
       .msg { max-width: 100%; }
     }
+
+    /* Status conversation panel */
+    .chat-card { display: flex; flex-direction: column; gap: 0.9rem; }
+    .chat-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem 1rem; flex-wrap: wrap; }
+    .chat-head h2 { margin: 0; padding: 0; border: 0; }
+    .chat-subtitle { margin: 0.35rem 0 0; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .chat-head .reset-form { margin: 0; }
+    .button-secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .button-secondary:hover { background: #21394f; border-color: #4c6c88; }
+    .chat {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      min-height: 10rem;
+      max-height: 26rem;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 0.9rem;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #0b192a;
+      scroll-behavior: smooth;
+    }
+    .chat-empty { margin: auto; max-width: 30rem; text-align: center; color: var(--muted); font-size: 0.9rem; }
+    .chat .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      max-width: 80%;
+      padding: 0.65rem 0.85rem;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      line-height: 1.5;
+    }
+    .chat .msg-user { align-self: flex-end; background: var(--accent); color: #082f49; border-color: transparent; border-bottom-right-radius: 4px; }
+    .chat .msg-assistant { align-self: flex-start; background: #1d4058; color: var(--text); border-bottom-left-radius: 4px; }
+    .msg-meta { display: flex; align-items: center; gap: 0.45rem; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; }
+    .chat .msg-user .msg-meta { color: #073048; }
+    .chat .msg-assistant .msg-meta { color: var(--muted); }
+    .avatar { display: inline-flex; align-items: center; justify-content: center; width: 1.3rem; height: 1.3rem; border-radius: 999px; font-size: 0.65rem; font-weight: 800; }
+    .msg-user .avatar { background: #082f49; color: var(--accent); }
+    .msg-assistant .avatar { background: var(--accent); color: #082f49; }
+    .msg-time { margin-left: auto; font-weight: 600; opacity: 0.75; text-transform: none; letter-spacing: 0; }
+    .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .chat-composer { display: flex; align-items: flex-end; gap: 0.6rem; }
+    .chat-composer textarea { flex: 1 1 auto; min-height: 44px; max-height: 9.5rem; resize: none; overflow-y: auto; line-height: 1.45; }
+    .chat-send { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 44px; min-width: 44px; height: 44px; padding: 0; border-radius: 999px; }
+    .chat-send svg { width: 20px; height: 20px; }
+    .chat-hint { margin: -0.35rem 0 0; }
+    .chat-error { margin: 0; padding: 0.55rem 0.75rem; border-radius: 8px; border: 1px solid var(--err-fg); background: var(--err-bg); color: var(--err-fg); font-size: 0.85rem; }
+    .chat-error:empty { display: none; }
+    .chat-jump { display: flex; justify-content: center; margin: -0.4rem 0; }
+    .chat-jump[hidden] { display: none; }
+    .chat-jump button { min-height: 36px; padding: 0.3rem 0.8rem; font-size: 0.8rem; border-radius: 999px; background: #244b68; color: var(--text); }
+    .typing { display: inline-flex; gap: 0.25rem; align-items: center; padding: 0.65rem 0.85rem; }
+    .typing-dot { width: 0.4rem; height: 0.4rem; border-radius: 999px; background: var(--muted); animation: typing-bounce 1.2s infinite ease-in-out; }
+    .typing-dot:nth-child(2) { animation-delay: 0.15s; }
+    .typing-dot:nth-child(3) { animation-delay: 0.3s; }
+    @keyframes typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.5; } 30% { transform: translateY(-3px); opacity: 1; } }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+    @media (prefers-reduced-motion: reduce) { .typing-dot { animation: none; } .chat { scroll-behavior: auto; } }
+    @media (max-width: 600px) {
+      .chat .msg { max-width: 100%; }
+      .chat-head { flex-direction: column; }
+      .chat-head .reset-form, .chat-head .reset-form button { width: 100%; }
+      .chat-composer textarea { min-width: 0; }
+    }
   </style>
 </head>
 <body>
   <header>
     <h1>HA Pi Voice Satellite</h1>
     <nav aria-label="Main navigation">
-      <a href="/device" class="{% if active_page == 'device' %}active{% endif %}" {% if active_page == 'device' %}aria-current="page"{% endif %}>Device</a>
-      <a href="/voices" class="{% if active_page == 'voices' %}active{% endif %}" {% if active_page == 'voices' %}aria-current="page"{% endif %}>Voice</a>
-      <a href="/" class="{% if active_page == 'settings' %}active{% endif %}" {% if active_page == 'settings' %}aria-current="page"{% endif %}>Settings</a>
       <a href="/status" class="{% if active_page == 'status' %}active{% endif %}" {% if active_page == 'status' %}aria-current="page"{% endif %}>Status</a>
+      <a href="/" class="{% if active_page == 'conversation' %}active{% endif %}" {% if active_page == 'conversation' %}aria-current="page"{% endif %}>Conversation</a>
+      <a href="/voices" class="{% if active_page == 'speech' %}active{% endif %}" {% if active_page == 'speech' %}aria-current="page"{% endif %}>Speech</a>
+      <a href="/device" class="{% if active_page == 'satellite' %}active{% endif %}" {% if active_page == 'satellite' %}aria-current="page"{% endif %}>Satellite</a>
+      <a href="/home-assistant" class="{% if active_page == 'home-assistant' %}active{% endif %}" {% if active_page == 'home-assistant' %}aria-current="page"{% endif %}>Home Assistant</a>
+      <a href="/advanced" class="{% if active_page == 'advanced' %}active{% endif %}" {% if active_page == 'advanced' %}aria-current="page"{% endif %}>Advanced</a>
     </nav>
   </header>
   <main>
     {% block content %}{% endblock %}
   </main>
+  {% block scripts %}{% endblock %}
 </body>
 </html>

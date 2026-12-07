@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Settings — HA Pi Voice Satellite{% endblock %}
+{% block title %}Conversation — HA Pi Voice Satellite{% endblock %}
 {% block content %}
-  <h1>Settings</h1><p class="hint">Choose a mode and configure the conversation service.</p>
+  <h1>Conversation</h1>
+  <p class="hint">Configure the agent, language, model and prompt used for voice conversations.</p>
   {% if saved %}
     <div class="alert alert-ok" role="status">
       Settings saved. Restart the satellite service to apply changes.
@@ -24,178 +25,113 @@
   {% endif %}
 
 <form method="post" action="/settings/general" autocomplete="off">
-<section class="card">
-  <h2>Home Assistant</h2>
-  <div class="grid">
-    <div class="field">
-      <label for="ha_only">Mode</label>
-      <select id="ha_only" name="ha_only"><option value="true" {% if values.homeassistant.only %}selected{% endif %}>Lite / HA Only</option><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Enhanced</option></select>
-      <p class="hint">Supported Home Assistant commands are tried first when configured. Lite requires an HA token and rejects unmatched or unresolved commands. Enhanced falls back to the Pi agent for unmatched or unresolved commands; HA service or network errors may not fall back.</p>
-    </div>
-  </div>
-  <h3 class="section-title">Spoken keywords</h3>
-  <p class="hint">Comma-separated words that start a device command. Matching also searches each entity's Assist aliases, not only its name. Leave a field empty to disable that keyword set.</p>
-  <div class="grid">
-    <div class="field">
-      <label for="on_words">Turn on</label>
-      <input id="on_words" name="on_words" type="text" value="{{ values.homeassistant.on_words }}">
-      <p class="hint">e.g. άναψε, ανάψτε, άνοιξε, turn on</p>
-    </div>
-    <div class="field">
-      <label for="off_words">Turn off</label>
-      <input id="off_words" name="off_words" type="text" value="{{ values.homeassistant.off_words }}">
-      <p class="hint">e.g. σβήσε, σβήστε, κλείσε, turn off</p>
-    </div>
-    <div class="field">
-      <label for="open_words">Open cover</label>
-      <input id="open_words" name="open_words" type="text" value="{{ values.homeassistant.open_words }}">
-      <p class="hint">e.g. ανέβασε, ανεβάστε, open cover</p>
-    </div>
-    <div class="field">
-      <label for="close_words">Close cover</label>
-      <input id="close_words" name="close_words" type="text" value="{{ values.homeassistant.close_words }}">
-      <p class="hint">e.g. κατέβασε, κατεβάστε, close cover</p>
-    </div>
-    <div class="field">
-      <label for="generic_words">Generic device words</label>
-      <input id="generic_words" name="generic_words" type="text" value="{{ values.homeassistant.generic_words }}">
-      <p class="hint">Dropped before matching, so «φως βούδα» still finds «Σποτ Βούδας».</p>
-    </div>
-  </div>
-  <div class="actions">
-    <span class="hint">
-      {% if ha_cache.count %}
-        {{ ha_cache.count }} entities cached{% if ha_cache.updated %} · updated {{ ha_cache.updated }}{% endif %}
-      {% else %}
-        No cached entities yet.
-      {% endif %}
-    </span>
-    <button type="submit" formaction="/ha/refresh" formmethod="post">Refresh HA entities</button>
-  </div>
-</section>
-<section class="card">
-  <h2>Voice prompt</h2>
-  <div class="field">
-    <label for="system_prompt">Base prompt (prepended to every voice request)</label>
-    <textarea id="system_prompt" name="system_prompt" rows="9">{{ values.pi.system_prompt or '' }}</textarea>
-    <p class="hint">Prefilled with the built-in default. Edit it to tweak the wording; leaving it exactly as the default keeps the built-in prompt (so future improvements apply). Use <code>{language}</code> for the reply language name (e.g. Ελληνικά) and <code>{language_code}</code> for its ISO code (e.g. el).</p>
-  </div>
-</section>
-<section class="card">
-      <h2>Pi agent</h2>
-      <div class="grid">
-        <div class="field">
-          <label for="pi_agent_url">Pi agent URL</label>
-          <input id="pi_agent_url" name="pi_agent_url" type="url" inputmode="url" required
-                 placeholder="http://pi:8091" value="{{ values.pi.agent_url or '' }}">
-          <p class="hint">Private HTTP endpoint of the embedded Pi agent, e.g. <code>http://pi:8091</code> in Docker or <code>http://127.0.0.1:8091</code> locally. Home Assistant commands still use the fast path first.</p>
-        </div>
-        <div class="field">
-          <label for="reply_language">Reply language</label>
-          <input id="reply_language" name="reply_language" type="text" required
-                 placeholder="el" value="{{ values.pi.reply_language }}">
-          <p class="hint">ISO code of the language the agent answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
-        </div>
-        <div class="field">
-          <label for="llm_url">LLM URL (OpenAI-compatible)</label>
-          <input id="llm_url" name="llm_url" type="url" inputmode="url" required
-                 placeholder="http://host.docker.internal:4000/v1" value="{{ llm_runtime.LLM_URL }}">
-          <p class="hint">OpenAI-compatible chat-completions endpoint, normally ending in <code>/v1</code>.</p>
-        </div>
-        <div class="field">
-          <label for="llm_model">LLM model</label>
-          <input id="llm_model" name="llm_model" type="text" required
-                 placeholder="my-model" value="{{ llm_runtime.LLM_MODEL }}">
-          <p class="hint">Model id sent to the OpenAI-compatible endpoint above.</p>
-        </div>
+  <section class="card">
+    <h2>Pi agent</h2>
+    <div class="grid">
+      <div class="field">
+        <label for="pi_agent_url">Pi agent URL</label>
+        <input id="pi_agent_url" name="pi_agent_url" type="url" inputmode="url" required
+               placeholder="http://pi:8091" value="{{ values.pi.agent_url or '' }}">
+        <p class="hint">Private HTTP endpoint of the embedded Pi agent, e.g. <code>http://pi:8091</code> in Docker or <code>http://127.0.0.1:8091</code> locally. Home Assistant commands still use the fast path first.</p>
       </div>
-    </section>
+      <div class="field">
+        <label for="reply_language">Reply language</label>
+        <input id="reply_language" name="reply_language" type="text" required
+               placeholder="el" value="{{ values.pi.reply_language }}">
+        <p class="hint">ISO code of the language the agent answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
+      </div>
+    </div>
+  </section>
 
-    <section class="card">
-      <h2>Audio, VAD &amp; Logging</h2>
-      <div class="grid">
-        <div class="field">
-          <label for="output_sample_rate">Output sample rate (Hz)</label>
-          <select id="output_sample_rate" name="output_sample_rate">
-            {% for rate in sample_rates %}
-              <option value="{{ rate }}" {% if values.service.output_sample_rate|string == rate|string %}selected{% endif %}>{{ rate }}</option>
-            {% endfor %}
-          </select>
-          <p class="hint">PCM rate sent to the satellite speaker. Must match the hardware; 48000 is the Voice PE default.</p>
-        </div>
-        <div class="field">
-          <label for="silence_seconds">Silence seconds</label>
-          <input id="silence_seconds" name="silence_seconds" type="number" step="0.1" min="0.1" required
-                 value="{{ values.service.silence_seconds }}">
-          <p class="hint">How much silence ends your recording. Lower = faster replies but may cut you off.</p>
-        </div>
-        <div class="field">
-          <label for="speech_threshold">Speech threshold (RMS 1–32767)</label>
-          <input id="speech_threshold" name="speech_threshold" type="number" min="1" max="32767" required
-                 value="{{ values.service.speech_threshold }}">
-          <p class="hint">Audio level above which sound counts as speech. Raise it in noisy rooms, lower it for quiet speech.</p>
-        </div>
-        <div class="field">
-          <label for="log_level">Log level</label>
-          <select id="log_level" name="log_level">
-            {% for level in log_levels %}
-              <option value="{{ level }}" {% if values.service.log_level|upper == level %}selected{% endif %}>{{ level }}</option>
-            {% endfor %}
-          </select>
-          <p class="hint">Verbosity of the service log shown on the Status page. DEBUG is noisy but useful for troubleshooting.</p>
-        </div>
+  <section class="card">
+    <h2>Language model</h2>
+    <div class="grid">
+      <div class="field">
+        <label for="llm_url">LLM URL (OpenAI-compatible)</label>
+        <input id="llm_url" name="llm_url" type="url" inputmode="url" required
+               placeholder="http://host.docker.internal:4000/v1" value="{{ llm_runtime.LLM_URL }}">
+        <p class="hint">OpenAI-compatible chat-completions endpoint, normally ending in <code>/v1</code>.</p>
       </div>
-    </section>
-<section class="card"><h2>Agent credentials</h2><p class="hint">Leave blank to keep the existing key.</p><div class="grid">        <div class="field">
-          <label for="llm_api_key">
-            LLM_API_KEY
-            {% if secret_status.LLM_API_KEY %}
-              <span class="badge badge-ok">configured</span>
-            {% else %}
-              <span class="badge badge-muted">not set</span>
-            {% endif %}
-          </label>
-          <input id="llm_api_key" name="llm_api_key" type="password" value=""
-                 autocomplete="new-password" placeholder="Enter new key to update">
-          <p class="hint">API key for the OpenAI-compatible LLM endpoint. Stored in the environment file, never in TOML.</p>
-        </div>
-        <div class="field">
-          <label for="tavily_api_key">
-            TAVILY_API_KEY
-            {% if secret_status.TAVILY_API_KEY %}
-              <span class="badge badge-ok">configured</span>
-            {% else %}
-              <span class="badge badge-muted">not set</span>
-            {% endif %}
-          </label>
-          <input id="tavily_api_key" name="tavily_api_key" type="password" value=""
-                 autocomplete="new-password" placeholder="Enter new key to update">
-          <p class="hint">Enables the agent's web search tool through Tavily. Takes precedence over Brave.</p>
-        </div>
-        <div class="field">
-          <label for="brave_search_api_key">
-            BRAVE_SEARCH_API_KEY
-            {% if secret_status.BRAVE_SEARCH_API_KEY %}
-              <span class="badge badge-ok">configured</span>
-            {% else %}
-              <span class="badge badge-muted">not set</span>
-            {% endif %}
-          </label>
-          <input id="brave_search_api_key" name="brave_search_api_key" type="password" value=""
-                 autocomplete="new-password" placeholder="Enter new key to update">
-          <p class="hint">Alternative web search provider. Used when no Tavily key is set.</p>
-        </div>
-</div></section><div class="actions"><span class="hint">Restart the satellite service after saving.</span><button type="submit">Save settings</button></div></form>
-<section class="card" id="service">
-  <h2>Satellite service</h2>
-  <p class="hint">Saved settings are applied when the satellite process restarts. The web UI stays up; the voice service reconnects in a few seconds.</p>
-  <form method="post" action="/restart">
-    {% if restart_available %}
-      <button type="submit">Restart satellite</button>
-    {% else %}
-      <button type="submit" disabled>Restart satellite</button>
-      <p class="hint">Restart is not available from this UI instance. Restart the container instead: <code>docker restart ha-satellite-overload-app-1</code></p>
-    {% endif %}
-  </form>
-</section>
+      <div class="field">
+        <label for="llm_model">LLM model</label>
+        <input id="llm_model" name="llm_model" type="text" required
+               placeholder="my-model" value="{{ llm_runtime.LLM_MODEL }}">
+        <p class="hint">Model id sent to the OpenAI-compatible endpoint above.</p>
+      </div>
+      <div class="field">
+        <label for="llm_api_key">
+          LLM_API_KEY
+          {% if secret_status.LLM_API_KEY %}
+            <span class="badge badge-ok">configured</span>
+          {% else %}
+            <span class="badge badge-muted">not set</span>
+          {% endif %}
+        </label>
+        <input id="llm_api_key" name="llm_api_key" type="password" value=""
+               autocomplete="new-password" placeholder="Enter new key to update">
+        <p class="hint">API key for the OpenAI-compatible LLM endpoint. Stored in the environment file, never in TOML. Leave blank to keep the existing key.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Voice prompt</h2>
+    <div class="field">
+      <label for="system_prompt">Base prompt (prepended to every voice request)</label>
+      <textarea id="system_prompt" name="system_prompt" rows="9">{{ values.pi.system_prompt or '' }}</textarea>
+      <p class="hint">Prefilled with the built-in default. Edit it to tweak the wording; leaving it exactly as the default keeps the built-in prompt (so future improvements apply). Use <code>{language}</code> for the reply language name (e.g. Ελληνικά) and <code>{language_code}</code> for its ISO code (e.g. el).</p>
+    </div>
+  </section>
+
+  <details class="card">
+    <summary>Agent tools</summary>
+    <p class="hint">Optional web-search keys for the agent. Leave blank to keep the existing key.</p>
+    <div class="grid">
+      <div class="field">
+        <label for="tavily_api_key">
+          TAVILY_API_KEY
+          {% if secret_status.TAVILY_API_KEY %}
+            <span class="badge badge-ok">configured</span>
+          {% else %}
+            <span class="badge badge-muted">not set</span>
+          {% endif %}
+        </label>
+        <input id="tavily_api_key" name="tavily_api_key" type="password" value=""
+               autocomplete="new-password" placeholder="Enter new key to update">
+        <p class="hint">Enables the agent's web search tool through Tavily. Takes precedence over Brave.</p>
+      </div>
+      <div class="field">
+        <label for="brave_search_api_key">
+          BRAVE_SEARCH_API_KEY
+          {% if secret_status.BRAVE_SEARCH_API_KEY %}
+            <span class="badge badge-ok">configured</span>
+          {% else %}
+            <span class="badge badge-muted">not set</span>
+          {% endif %}
+        </label>
+        <input id="brave_search_api_key" name="brave_search_api_key" type="password" value=""
+               autocomplete="new-password" placeholder="Enter new key to update">
+        <p class="hint">Alternative web search provider. Used when no Tavily key is set.</p>
+      </div>
+    </div>
+  </details>
+
+  <div class="actions">
+    <span class="hint">Restart the satellite service after saving.</span>
+    <button type="submit">Save conversation settings</button>
+  </div>
+</form>
+
+<style>
+  details.card > summary {
+    cursor: pointer;
+    font-size: 1.05rem;
+    font-weight: 600;
+  }
+  details.card[open] > summary {
+    margin-bottom: 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+</style>
 {% endblock %}
