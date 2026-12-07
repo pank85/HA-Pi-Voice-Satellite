@@ -20,9 +20,9 @@ npm start --prefix pi-agent
 
 The service uses one OpenAI-compatible chat-completions endpoint:
 
-- `LLM_OPENAI_COMPATIBLE_URL` — base URL, normally ending in `/v1`
+- `LLM_URL` — base URL, normally ending in `/v1`
 - `LLM_MODEL` — model id sent to that endpoint
-- `LLM_OPENAI_COMPATIBLE_API_KEY` — optional bearer key
+- `LLM_API_KEY` — optional bearer key
 
 These values come from the process environment or from `ENV_FILE`
 (`/config/.env` in Docker). No Pi CLI model configuration is used.

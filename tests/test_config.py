@@ -316,7 +316,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     env_file.write_text("# existing comment\nUNRELATED_VAR=keep-me\n", encoding="utf-8")
 
     assert read_secret_status(env_file) == {
-        "LLM_OPENAI_COMPATIBLE_API_KEY": False,
+        "LLM_API_KEY": False,
         "SATELLITE_NOISE_PSK": False,
         "STT_API_KEY": False,
         "TTS_API_KEY": False,
@@ -331,7 +331,7 @@ def test_write_env_secrets_mode_0600_and_preservation(tmp_path: Path) -> None:
     )
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
     assert read_secret_status(env_file) == {
-        "LLM_OPENAI_COMPATIBLE_API_KEY": False,
+        "LLM_API_KEY": False,
         "SATELLITE_NOISE_PSK": True,
         "STT_API_KEY": False,
         "TTS_API_KEY": False,

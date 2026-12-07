@@ -7,16 +7,16 @@ export function agentConfigDir(env) {
 }
 
 function registerOpenAICompatibleProvider(models, env) {
-  const rawUrl = env.LLM_OPENAI_COMPATIBLE_URL;
+  const rawUrl = env.LLM_URL;
   const modelId = env.LLM_MODEL;
-  if (!rawUrl || !modelId) throw new Error('LLM_OPENAI_COMPATIBLE_URL and LLM_MODEL are required');
+  if (!rawUrl || !modelId) throw new Error('LLM_URL and LLM_MODEL are required');
   let url;
-  try { url = new URL(rawUrl); } catch { throw new Error('Invalid LLM_OPENAI_COMPATIBLE_URL'); }
+  try { url = new URL(rawUrl); } catch { throw new Error('Invalid LLM_URL'); }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('Invalid LLM_OPENAI_COMPATIBLE_URL');
+    throw new Error('Invalid LLM_URL');
   }
   const baseUrl = url.href.replace(/\/$/, '');
-  const apiKey = env.LLM_OPENAI_COMPATIBLE_API_KEY || '';
+  const apiKey = env.LLM_API_KEY || '';
   models.registerProvider('openai-compatible', {
     name: 'OpenAI-compatible',
     baseUrl,

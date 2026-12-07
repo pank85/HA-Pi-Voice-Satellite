@@ -103,9 +103,9 @@ optionally an API key:
 
 | Setting | Where |
 | --- | --- |
-| OpenAI-compatible base URL | Settings page → `LLM_OPENAI_COMPATIBLE_URL`, stored in `/config/.env` |
+| OpenAI-compatible base URL | Settings page → `LLM_URL`, stored in `/config/.env` |
 | Model id | Settings page → `LLM_MODEL`, stored in `/config/.env` |
-| API key | Settings page → `LLM_OPENAI_COMPATIBLE_API_KEY`, stored in `/config/.env` |
+| API key | Settings page → `LLM_API_KEY`, stored in `/config/.env` |
 
 The Pi container loads `/config/.env` when it starts; non-empty file values
 override same-named Compose environment values. `.env` at the repository root
@@ -160,7 +160,7 @@ TOML equivalent) so the Pi container can read the same file.
 | ESPHome native API | `SATELLITE_HOST`, `SATELLITE_PORT`, `SATELLITE_NOISE_PSK`, `SATELLITE_PASSWORD` | Host required; port 6053; PSK or legacy password as configured on the device |
 | Pi agent (app side) | `PI_AGENT_URL` | `http://127.0.0.1:8091`; Compose sets `http://pi:8091` |
 | Pi agent (service side) | `PI_HOST`, `PI_PORT`, `PI_SESSION_DIR`, `PI_WORKSPACE`, `ENV_FILE`, `PI_CODING_AGENT_DIR` | `127.0.0.1`, `8091`, `./sessions`, app cwd, unset, unset |
-| LLM | `LLM_OPENAI_COMPATIBLE_URL`, `LLM_MODEL`, `LLM_OPENAI_COMPATIBLE_API_KEY` | URL and model required for the service; key is secret |
+| LLM | `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` | URL and model required for the service; key is secret |
 | Pi reply | `PI_REPLY_LANGUAGE`, `PI_SYSTEM_PROMPT` | `el`, built-in prompt |
 | Web search | `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_SEARCH_URL`, `SEARXNG_URL` | Tavily wins, then Brave, then keyless SearXNG if configured |
 | Optional HA commands | `HASS_URL`, `HASS_TOKEN`, `HASS_ONLY` | `http://127.0.0.1:8123`, secret token, `false` |
@@ -182,7 +182,7 @@ python3 -m venv .venv
 npm ci --prefix pi-agent
 cp satellite.example.toml satellite.toml
 cp .env.example .env && chmod 600 .env
-# Edit satellite.toml and .env (LLM_OPENAI_COMPATIBLE_URL, LLM_MODEL, ...).
+# Edit satellite.toml and .env (LLM_URL, LLM_MODEL, ...).
 set -a; . ./.env; set +a
 npm start --prefix pi-agent &          # Pi conversation service
 .venv/bin/ha-pi-voice-satellite --config satellite.toml
@@ -233,7 +233,7 @@ test on hardware.
 - Check provider URLs from inside the container or process network namespace;
   host loopback inside a container is not the Docker host.
 - Verify Piper has the selected voice and that the LLM endpoint accepts
-  `LLM_OPENAI_COMPATIBLE_API_KEY`; check `docker compose ... logs pi` for model errors.
+  `LLM_API_KEY`; check `docker compose ... logs pi` for model errors.
 - If audio capture cuts off too soon, tune `SILENCE_SECONDS` and
   `SPEECH_THRESHOLD`. Check `OUTPUT_SAMPLE_RATE` against the speaker chain.
 - Review `docker compose -f deploy/docker-compose.yml logs -f app` and `... logs

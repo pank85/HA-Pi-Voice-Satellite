@@ -73,10 +73,10 @@ Home Assistant in the audio or conversation loop.
   DAC work; spend no time on hardware after that.
 
 ## Service config gotchas
-- Secrets are env-only: `LLM_OPENAI_COMPATIBLE_API_KEY`, `SATELLITE_NOISE_PSK`,
+- Secrets are env-only: `LLM_API_KEY`, `SATELLITE_NOISE_PSK`,
   `SATELLITE_PASSWORD`, `STT_API_KEY`, `TTS_API_KEY`, `HASS_TOKEN`,
   `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`; TOML rejects them.
-- LLM runtime keys are env-only too: `LLM_OPENAI_COMPATIBLE_URL`,
+- LLM runtime keys are env-only too: `LLM_URL`,
   `LLM_MODEL`; the UI writes them to `/config/.env`, which the Pi service
   reads at startup via `ENV_FILE`.
 - HTTP STT/TTS (any OpenAI-compatible proxy): the adapter follows
@@ -108,7 +108,7 @@ Home Assistant in the audio or conversation loop.
   placeholders.
 - The Pi agent has no authentication and binds to `127.0.0.1` by default
   (`PI_HOST`/`PI_PORT`); keep it private. Model providers return 401 for a bad
-  `LLM_OPENAI_COMPATIBLE_API_KEY`.
+  `LLM_API_KEY`.
 - Logs are JSON on stderr; `LOG_LEVEL=DEBUG` for detail.
 - Whisper/piper containers must be up; default Greek voice
   `el_GR-rapunzelina-medium`.

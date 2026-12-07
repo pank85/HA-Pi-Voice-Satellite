@@ -97,16 +97,16 @@
           <p class="hint">ISO code of the language the agent answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
         </div>
         <div class="field">
-          <label for="llm_openai_compatible_url">LLM base URL</label>
-          <input id="llm_openai_compatible_url" name="llm_openai_compatible_url" type="url" inputmode="url" required
-                 placeholder="http://host.docker.internal:4000/v1" value="{{ llm_runtime.LLM_OPENAI_COMPATIBLE_URL }}">
+          <label for="llm_url">LLM URL (OpenAI-compatible)</label>
+          <input id="llm_url" name="llm_url" type="url" inputmode="url" required
+                 placeholder="http://host.docker.internal:4000/v1" value="{{ llm_runtime.LLM_URL }}">
           <p class="hint">OpenAI-compatible chat-completions endpoint, normally ending in <code>/v1</code>.</p>
         </div>
         <div class="field">
           <label for="llm_model">LLM model</label>
           <input id="llm_model" name="llm_model" type="text" required
                  placeholder="my-model" value="{{ llm_runtime.LLM_MODEL }}">
-          <p class="hint">Model id sent to the endpoint above.</p>
+          <p class="hint">Model id sent to the OpenAI-compatible endpoint above.</p>
         </div>
       </div>
     </section>
@@ -147,15 +147,15 @@
       </div>
     </section>
 <section class="card"><h2>Agent credentials</h2><p class="hint">Leave blank to keep the existing key.</p><div class="grid">        <div class="field">
-          <label for="llm_openai_compatible_api_key">
-            LLM_OPENAI_COMPATIBLE_API_KEY
-            {% if secret_status.LLM_OPENAI_COMPATIBLE_API_KEY %}
+          <label for="llm_api_key">
+            LLM_API_KEY
+            {% if secret_status.LLM_API_KEY %}
               <span class="badge badge-ok">configured</span>
             {% else %}
               <span class="badge badge-muted">not set</span>
             {% endif %}
           </label>
-          <input id="llm_openai_compatible_api_key" name="llm_openai_compatible_api_key" type="password" value=""
+          <input id="llm_api_key" name="llm_api_key" type="password" value=""
                  autocomplete="new-password" placeholder="Enter new key to update">
           <p class="hint">API key for the OpenAI-compatible LLM endpoint. Stored in the environment file, never in TOML.</p>
         </div>

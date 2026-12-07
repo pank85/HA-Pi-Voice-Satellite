@@ -32,8 +32,8 @@ test('OpenAI-compatible provider sends a durable turn to the configured endpoint
   try {
     await withChatServer(async (baseUrl, requests) => {
       const env = {
-        LLM_OPENAI_COMPATIBLE_URL: baseUrl,
-        LLM_OPENAI_COMPATIBLE_API_KEY: 'test-key',
+        LLM_URL: baseUrl,
+        LLM_API_KEY: 'test-key',
         LLM_MODEL: 'local-model',
       };
       const models = await createConfiguredModels(env);
@@ -58,12 +58,12 @@ test('OpenAI-compatible provider sends a durable turn to the configured endpoint
 test('OpenAI-compatible endpoint requires a safe URL and a model', async () => {
   for (const url of ['', 'file:///secret', 'https://user:pass@example.com/v1', 'https://example.com/v1?token=secret']) {
     await assert.rejects(
-      () => createConfiguredModels({ LLM_OPENAI_COMPATIBLE_URL: url, LLM_MODEL: 'm' }),
-      /LLM_OPENAI_COMPATIBLE_URL/,
+      () => createConfiguredModels({ LLM_URL: url, LLM_MODEL: 'm' }),
+      /LLM_URL/,
     );
   }
   await assert.rejects(
-    () => createConfiguredModels({ LLM_OPENAI_COMPATIBLE_URL: 'https://example.com/v1' }),
+    () => createConfiguredModels({ LLM_URL: 'https://example.com/v1' }),
     /LLM_MODEL/,
   );
 });

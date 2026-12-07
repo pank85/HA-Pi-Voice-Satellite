@@ -18,11 +18,11 @@ from .keywords import CLOSE_WORDS, GENERIC_WORDS, OFF_WORDS, ON_WORDS, OPEN_WORD
 
 SUPPORTED_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 44100, 48000})
 SUPPORTED_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
-SECRET_ENV_KEYS = ("LLM_OPENAI_COMPATIBLE_API_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN")
+SECRET_ENV_KEYS = ("LLM_API_KEY", "SATELLITE_NOISE_PSK", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN")
 # Non-secret agent runtime settings live only in the environment file: the Pi
 # container reads them at startup, and docker-compose can override them.
-RUNTIME_ENV_KEYS = ("LLM_OPENAI_COMPATIBLE_URL", "LLM_MODEL")
-_ALLOWED_SECRET_ENV_KEYS = frozenset({"SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "LLM_OPENAI_COMPATIBLE_API_KEY"})
+RUNTIME_ENV_KEYS = ("LLM_URL", "LLM_MODEL")
+_ALLOWED_SECRET_ENV_KEYS = frozenset({"SATELLITE_NOISE_PSK", "SATELLITE_PASSWORD", "STT_API_KEY", "TTS_API_KEY", "HASS_TOKEN", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY", "LLM_API_KEY"})
 # The app entrypoints load only secrets into the process environment; Pi
 # runtime keys are read by the Pi service directly from the same file.
 _ALLOWED_ENV_KEYS = _ALLOWED_SECRET_ENV_KEYS | frozenset(RUNTIME_ENV_KEYS)
@@ -524,7 +524,7 @@ def serialize_settings_toml(settings: Settings) -> str:
     """Serialize non-secret Settings fields into a canonical TOML string."""
     lines = [
         "# Managed by ha-pi-voice-satellite (non-secret settings only).",
-        "# Secrets (SATELLITE_NOISE_PSK, SATELLITE_PASSWORD, LLM_OPENAI_COMPATIBLE_API_KEY) belong in .env.",
+        "# Secrets (SATELLITE_NOISE_PSK, SATELLITE_PASSWORD, LLM_API_KEY) belong in .env.",
         "",
         "[satellite]",
         f"host = {json.dumps(settings.satellite_host, ensure_ascii=False)}",
