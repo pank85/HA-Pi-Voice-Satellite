@@ -97,22 +97,16 @@
           <p class="hint">ISO code of the language the agent answers in (<code>el</code>, <code>en</code>). Keep it fixed even when Whisper language is <code>auto</code>.</p>
         </div>
         <div class="field">
-          <label for="pi_provider">Pi provider</label>
-          <input id="pi_provider" name="pi_provider" type="text"
-                 placeholder="openai" value="{{ pi_runtime.PI_PROVIDER }}">
-          <p class="hint">Provider id from Pi's model catalog (<code>openai</code>, <code>anthropic</code>, <code>google</code>, …). Empty uses Pi's default from its own config.</p>
+          <label for="llm_openai_compatible_url">LLM base URL</label>
+          <input id="llm_openai_compatible_url" name="llm_openai_compatible_url" type="url" inputmode="url" required
+                 placeholder="http://host.docker.internal:4000/v1" value="{{ llm_runtime.LLM_OPENAI_COMPATIBLE_URL }}">
+          <p class="hint">OpenAI-compatible chat-completions endpoint, normally ending in <code>/v1</code>.</p>
         </div>
         <div class="field">
-          <label for="pi_model">Pi model</label>
-          <input id="pi_model" name="pi_model" type="text"
-                 placeholder="gpt-5" value="{{ pi_runtime.PI_MODEL }}">
-          <p class="hint">Model id for the selected provider. Empty uses Pi's default.</p>
-        </div>
-        <div class="field">
-          <label for="pi_base_url">Model base URL (optional)</label>
-          <input id="pi_base_url" name="pi_base_url" type="url" inputmode="url"
-                 placeholder="https://api.openai.com/v1" value="{{ pi_runtime.PI_BASE_URL }}">
-          <p class="hint">Override the provider endpoint for OpenAI-compatible servers. Leave empty to use the provider default.</p>
+          <label for="llm_model">LLM model</label>
+          <input id="llm_model" name="llm_model" type="text" required
+                 placeholder="my-model" value="{{ llm_runtime.LLM_MODEL }}">
+          <p class="hint">Model id sent to the endpoint above.</p>
         </div>
       </div>
     </section>
@@ -153,17 +147,17 @@
       </div>
     </section>
 <section class="card"><h2>Agent credentials</h2><p class="hint">Leave blank to keep the existing key.</p><div class="grid">        <div class="field">
-          <label for="pi_api_key">
-            PI_API_KEY
-            {% if secret_status.PI_API_KEY %}
+          <label for="llm_openai_compatible_api_key">
+            LLM_OPENAI_COMPATIBLE_API_KEY
+            {% if secret_status.LLM_OPENAI_COMPATIBLE_API_KEY %}
               <span class="badge badge-ok">configured</span>
             {% else %}
               <span class="badge badge-muted">not set</span>
             {% endif %}
           </label>
-          <input id="pi_api_key" name="pi_api_key" type="password" value=""
+          <input id="llm_openai_compatible_api_key" name="llm_openai_compatible_api_key" type="password" value=""
                  autocomplete="new-password" placeholder="Enter new key to update">
-          <p class="hint">API key for the Pi model provider (or the openai-compatible endpoint). Stored in the environment file, never in TOML.</p>
+          <p class="hint">API key for the OpenAI-compatible LLM endpoint. Stored in the environment file, never in TOML.</p>
         </div>
         <div class="field">
           <label for="tavily_api_key">

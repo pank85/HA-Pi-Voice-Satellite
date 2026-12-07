@@ -20,8 +20,8 @@ optional for the simple-command fast path and for HA-only mode.
 ## 1. Check the host
 
 Check Docker and Compose (`docker --version`, `docker compose version`). Collect
-from the user: the satellite address and API encryption key; a Pi model
-provider and model, plus its API key; STT/TTS addresses; and, for the optional
+from the user: the satellite address and API encryption key; an
+OpenAI-compatible LLM endpoint, model and optional API key; STT/TTS addresses; and, for the optional
 Home Assistant fast path, its URL and long-lived token. Do not print secrets.
 
 A Python 3.11+ source install is an alternative, not a prerequisite for the
@@ -42,9 +42,9 @@ those services or use HTTP speech endpoints.
 
 Open `http://127.0.0.1:8080/` on the Docker host. Configure the satellite and
 its API encryption key on the Device page, speech providers on the Voice page,
-and the Pi agent URL, reply language, Pi provider/model/base URL, `PI_API_KEY`
+and the Pi agent URL, reply language, LLM URL/model, `LLM_OPENAI_COMPATIBLE_API_KEY`
 and optional web-search keys on Settings. For HA-only mode, configure the Home
-Assistant URL and token and enable HA-only; no Pi model is needed then, but the
+Assistant URL and token and enable HA-only; no LLM model is needed then, but the
 mode supports only recognized direct commands, not general conversation.
 Secrets are write-only. After saving, restart the affected services and inspect
 logs:
@@ -93,7 +93,7 @@ Install Python 3.11+ and Node with `node:sqlite`, then from the repository root:
     chmod 600 .env
     cp satellite.example.toml satellite.toml
 
-Configure reachable STT/TTS and Pi model settings in TOML/`.env`, and put
+Configure reachable STT/TTS and LLM settings in `.env`, and put
 secrets only in `.env`. Verify firmware with exported `SATELLITE_HOST` and
 `SATELLITE_NOISE_PSK` using `.venv/bin/python scripts/check_satellite.py`. Then:
 
@@ -127,5 +127,5 @@ merging it by hand.
 - `pipeline_error ... stage: stt`: the STT service was restarting or
   unreachable; check its logs and retry.
 - `pipeline_error ... stage: pi`: check `docker compose ... logs pi`; usually a
-  missing model, bad `PI_PROVIDER`/`PI_MODEL`, an invalid `PI_API_KEY`, or an
-  unreachable `PI_BASE_URL`.
+  missing model, bad `LLM_OPENAI_COMPATIBLE_URL`/`LLM_MODEL`, an invalid
+  `LLM_OPENAI_COMPATIBLE_API_KEY`, or an unreachable endpoint.

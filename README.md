@@ -77,7 +77,7 @@ docker compose -f deploy/docker-compose.yml restart app
 The UI saves non-secret settings in `/config/satellite.toml`, and supported
 secrets and Pi runtime settings in `/config/.env` (mode `0600`). The app
 entrypoint loads that file at startup; the Pi service also reads it at startup
-for `PI_PROVIDER`, `PI_MODEL`, `PI_BASE_URL` and search keys. Protect the
+for the `LLM_*` model settings and search keys. Protect the
 volume and its backups.
 
 ## Web UI
@@ -88,7 +88,7 @@ volume and its backups.
 - **Voice** (`/voices`): STT/TTS provider settings, installed and downloadable
   voices, and voice preview.
 - **Settings** (`/`): conversation mode, Pi agent URL, reply language, system
-  prompt, Pi provider/model/base URL, web-search keys, audio and service
+  prompt, LLM URL/model/API key, web-search keys, audio and service
   settings.
 - **Status** (`/status`): service status, session text and logs.
 
@@ -96,16 +96,16 @@ Each settings form merges its own fields into the existing configuration;
 omitted fields and blank secrets are preserved. Validation failures do not save
 invalid values. Changes require a restart of the affected service.
 
-### Pi model settings
+### LLM model settings
 
-The embedded agent needs a model and provider credentials:
+The embedded agent needs an OpenAI-compatible endpoint, a model id and
+optionally an API key:
 
 | Setting | Where |
 | --- | --- |
-| Provider id (`openai`, `anthropic`, `google`, …) | Settings page → `PI_PROVIDER`, stored in `/config/.env` |
-| Model id | Settings page → `PI_MODEL`, stored in `/config/.env` |
-| Base URL for OpenAI-compatible servers | Settings page → `PI_BASE_URL`, stored in `/config/.env` |
-| API key | Settings page → `PI_API_KEY`, stored in `/config/.env` |
+| OpenAI-compatible base URL | Settings page → `LLM_OPENAI_COMPATIBLE_URL`, stored in `/config/.env` |
+| Model id | Settings page → `LLM_MODEL`, stored in `/config/.env` |
+| API key | Settings page → `LLM_OPENAI_COMPATIBLE_API_KEY`, stored in `/config/.env` |
 
 The Pi container loads `/config/.env` when it starts; non-empty file values
 override same-named Compose environment values. `.env` at the repository root
@@ -142,7 +142,7 @@ transcribed request and may contain `{language}` (spoken language name) and
 `{language_code}` (ISO code). Empty means the built-in speakable-answer prompt.
 
 `tcp://` STT and TTS URIs select Wyoming services (normally Whisper and Piper);
-HTTP(S) URIs select OpenAI-compatible/LiteLLM speech endpoints. Supply their
+HTTP(S) URIs select OpenAI-compatible speech endpoints. Supply their
 keys as needed. The UI does not provision a provider. Defaults are Greek
 (`STT_LANGUAGE=el`, `PI_REPLY_LANGUAGE=el`) and Piper voice
 `el_GR-rapunzelina-medium`.
@@ -152,7 +152,7 @@ keys as needed. The UI does not provision a provider. Defaults are Greek
 Runtime precedence in the Python app is environment variable, then TOML value,
 then built-in default. The device host is required. Secrets are environment
 variables, never TOML. In Compose, `/config/.env` supplies them at container
-start. Pi provider/model/base URL are environment-only runtime settings (no
+start. The LLM URL and model are environment-only runtime settings (no
 TOML equivalent) so the Pi container can read the same file.
 
 | Purpose | Environment variable | Default / notes |
@@ -160,13 +160,12 @@ TOML equivalent) so the Pi container can read the same file.
 | ESPHome native API | `SATELLITE_HOST`, `SATELLITE_PORT`, `SATELLITE_NOISE_PSK`, `SATELLITE_PASSWORD` | Host required; port 6053; PSK or legacy password as configured on the device |
 | Pi agent (app side) | `PI_AGENT_URL` | `http://127.0.0.1:8091`; Compose sets `http://pi:8091` |
 | Pi agent (service side) | `PI_HOST`, `PI_PORT`, `PI_SESSION_DIR`, `PI_WORKSPACE`, `ENV_FILE`, `PI_CODING_AGENT_DIR` | `127.0.0.1`, `8091`, `./sessions`, app cwd, unset, unset |
-| Pi model | `PI_PROVIDER`, `PI_MODEL`, `PI_BASE_URL`, `PI_API_KEY` | Provider and model required for the service; key is secret |
+| LLM | `LLM_OPENAI_COMPATIBLE_URL`, `LLM_MODEL`, `LLM_OPENAI_COMPATIBLE_API_KEY` | URL and model required for the service; key is secret |
 | Pi reply | `PI_REPLY_LANGUAGE`, `PI_SYSTEM_PROMPT` | `el`, built-in prompt |
 | Web search | `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_SEARCH_URL`, `SEARXNG_URL` | Tavily wins, then Brave, then keyless SearXNG if configured |
 | Optional HA commands | `HASS_URL`, `HASS_TOKEN`, `HASS_ONLY` | `http://127.0.0.1:8123`, secret token, `false` |
 | STT | `STT_URI`, `STT_MODEL`, `STT_LANGUAGE`, `STT_API_KEY` | `tcp://127.0.0.1:10300`, `small`, `el`; key for HTTP provider |
 | TTS | `TTS_URI`, `TTS_VOICE`, `TTS_MODEL`, `TTS_LENGTH_SCALE`, `TTS_API_KEY` | `tcp://127.0.0.1:10200`, `el_GR-rapunzelina-medium`, `tts-1`, `1.15` |
-| Legacy key | `LITELLM_API_KEY` | Accepted in configuration; HTTP speech adapters use provider-specific keys |
 | Audio / service | `REQUEST_TIMEOUT`, `MAX_CAPTURE_SECONDS`, `SILENCE_SECONDS`, `SPEECH_THRESHOLD`, `OUTPUT_SAMPLE_RATE`, `RECONNECT_INITIAL`, `RECONNECT_MAX`, `LOG_LEVEL` | `60`, `30`, `0.8`, `500`, `16000`, `1`, `30`, `INFO` |
 
 Loopback defaults apply to source deployments; Compose's initial TOML
@@ -183,7 +182,7 @@ python3 -m venv .venv
 npm ci --prefix pi-agent
 cp satellite.example.toml satellite.toml
 cp .env.example .env && chmod 600 .env
-# Edit satellite.toml and .env (PI_PROVIDER, PI_MODEL, PI_API_KEY, ...).
+# Edit satellite.toml and .env (LLM_OPENAI_COMPATIBLE_URL, LLM_MODEL, ...).
 set -a; . ./.env; set +a
 npm start --prefix pi-agent &          # Pi conversation service
 .venv/bin/ha-pi-voice-satellite --config satellite.toml
@@ -233,8 +232,8 @@ test on hardware.
   other client occupies the voice-assistant subscription.
 - Check provider URLs from inside the container or process network namespace;
   host loopback inside a container is not the Docker host.
-- Verify Piper has the selected voice and that the Pi model provider accepts
-  `PI_API_KEY`; check `docker compose ... logs pi` for model errors.
+- Verify Piper has the selected voice and that the LLM endpoint accepts
+  `LLM_OPENAI_COMPATIBLE_API_KEY`; check `docker compose ... logs pi` for model errors.
 - If audio capture cuts off too soon, tune `SILENCE_SECONDS` and
   `SPEECH_THRESHOLD`. Check `OUTPUT_SAMPLE_RATE` against the speaker chain.
 - Review `docker compose -f deploy/docker-compose.yml logs -f app` and `... logs

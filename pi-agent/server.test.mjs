@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAgentServer, mergePiEnv } from './server.mjs';
+import { createAgentServer, mergeRuntimeEnv } from './server.mjs';
 
 test('private API validates and forwards a turn', async () => {
   const calls = [];
@@ -21,18 +21,19 @@ test('private API validates and forwards a turn', async () => {
   }
 });
 
-test('Pi runtime settings come from the shared env file', () => {
-  const merged = mergePiEnv({ PI_PROVIDER: 'compose', PI_PORT: '8091' }, [
+test('agent and LLM settings come from the shared env file', () => {
+  const merged = mergeRuntimeEnv({ PI_PORT: '8091' }, [
     '# shared config',
-    'PI_PROVIDER=openai',
-    'PI_MODEL="gpt-5"',
-    'PI_BASE_URL=https://example.test/v1',
-    'PI_API_KEY=',
-    'HASS_TOKEN=not-for-pi',
+    'LLM_OPENAI_COMPATIBLE_URL=https://example.test/v1',
+    'LLM_MODEL="gpt-5"',
+    'LLM_OPENAI_COMPATIBLE_API_KEY=',
+    'PI_SESSION_DIR=/data/sessions',
+    'HASS_TOKEN=not-for-agent',
   ].join('\n'));
-  assert.equal(merged.PI_PROVIDER, 'openai');
-  assert.equal(merged.PI_MODEL, 'gpt-5');
-  assert.equal(merged.PI_BASE_URL, 'https://example.test/v1');
+  assert.equal(merged.LLM_OPENAI_COMPATIBLE_URL, 'https://example.test/v1');
+  assert.equal(merged.LLM_MODEL, 'gpt-5');
+  assert.equal(merged.LLM_OPENAI_COMPATIBLE_API_KEY, undefined);
+  assert.equal(merged.PI_SESSION_DIR, '/data/sessions');
   assert.equal(merged.PI_PORT, '8091');
   assert.equal(merged.HASS_TOKEN, undefined);
 });

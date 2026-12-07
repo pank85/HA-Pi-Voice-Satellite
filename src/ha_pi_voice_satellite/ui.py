@@ -497,7 +497,7 @@ def create_app(
             "sample_rates": sample_rates,
             "log_levels": LOG_LEVEL_CHOICES,
             "secret_status": _secret_status(),
-            "pi_runtime": {key: read_env_values(env_file).get(key, "") for key in RUNTIME_ENV_KEYS},
+            "llm_runtime": {key: read_env_values(env_file).get(key, "") for key in RUNTIME_ENV_KEYS},
             "config_path": str(config_file),
             "env_path": str(env_file),
             "saved": saved,
@@ -619,10 +619,9 @@ def create_app(
         silence_seconds: str = Form(""),
         speech_threshold: str = Form(""),
         log_level: str = Form(""),
-        pi_provider: str | None = Form(None),
-        pi_model: str | None = Form(None),
-        pi_base_url: str | None = Form(None),
-        pi_api_key: str = Form(""),
+        llm_openai_compatible_url: str | None = Form(None),
+        llm_model: str | None = Form(None),
+        llm_openai_compatible_api_key: str = Form(""),
         satellite_noise_psk: str = Form(""),
         stt_api_key: str = Form(""),
         tts_api_key: str = Form(""),
@@ -675,15 +674,14 @@ def create_app(
         runtime_updates = {
             key: value
             for key, value in {
-                "PI_PROVIDER": pi_provider,
-                "PI_MODEL": pi_model,
-                "PI_BASE_URL": pi_base_url,
+                "LLM_OPENAI_COMPATIBLE_URL": llm_openai_compatible_url,
+                "LLM_MODEL": llm_model,
             }.items()
             if value is not None
         }
 
         secret_updates = {
-            "PI_API_KEY": pi_api_key,
+            "LLM_OPENAI_COMPATIBLE_API_KEY": llm_openai_compatible_api_key,
             "SATELLITE_NOISE_PSK": satellite_noise_psk,
             "STT_API_KEY": stt_api_key,
             "TTS_API_KEY": tts_api_key,
@@ -824,7 +822,7 @@ def create_app(
         }
         secrets = {"device": {"satellite_noise_psk": "SATELLITE_NOISE_PSK", "ha_token": "HASS_TOKEN"},
                    "voice": {"stt_api_key": "STT_API_KEY", "tts_api_key": "TTS_API_KEY"},
-                   "general": {"pi_api_key": "PI_API_KEY",
+                   "general": {"llm_openai_compatible_api_key": "LLM_OPENAI_COMPATIBLE_API_KEY",
                                "tavily_api_key": "TAVILY_API_KEY",
                                "brave_search_api_key": "BRAVE_SEARCH_API_KEY"}}
         if scope not in fields:
@@ -838,7 +836,7 @@ def create_app(
             values["pi"]["system_prompt"] = _prompt_override(
                 values["pi"].get("system_prompt")
             )
-        runtime = {"general": {"pi_provider": "PI_PROVIDER", "pi_model": "PI_MODEL", "pi_base_url": "PI_BASE_URL"}}
+        runtime = {"general": {"llm_openai_compatible_url": "LLM_OPENAI_COMPATIBLE_URL", "llm_model": "LLM_MODEL"}}
         updates = {key: form[name] for name, key in secrets[scope].items()
                    if name in form and isinstance(form[name], str)}
         runtime_updates = {key: form[name] for name, key in runtime.get(scope, {}).items()

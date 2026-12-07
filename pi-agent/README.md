@@ -18,18 +18,14 @@ npm start --prefix pi-agent
 
 ## Provider and model
 
-By default the service reads the Pi CLI configuration in `~/.pi/agent`
-(`PI_CODING_AGENT_DIR` overrides the path): providers and credentials from
-`models.json`/`auth.json`, and the default model saved in `settings.json`.
-Configure it with the Pi CLI (`pi`, then `/login`, `/model`, and Ctrl+S to save
-the default) or by editing those files. Compose copies this configuration into
-its config volume at startup, so restart Compose after changing it.
+The service uses one OpenAI-compatible chat-completions endpoint:
 
-`PI_PROVIDER` and `PI_MODEL` override the saved default. For a custom
-OpenAI-compatible chat-completions server, set `PI_PROVIDER=openai-compatible`,
-`PI_BASE_URL` (for example `http://host.docker.internal:11434/v1`),
-`PI_MODEL`, and optionally `PI_API_KEY`. These are just another provider option;
-they do not replace the CLI configuration.
+- `LLM_OPENAI_COMPATIBLE_URL` — base URL, normally ending in `/v1`
+- `LLM_MODEL` — model id sent to that endpoint
+- `LLM_OPENAI_COMPATIBLE_API_KEY` — optional bearer key
+
+These values come from the process environment or from `ENV_FILE`
+(`/config/.env` in Docker). No Pi CLI model configuration is used.
 
 The runtime uses the Pi SDK from `@earendil-works/pi-coding-agent`. Sessions are
 JSONL files under `PI_SESSION_DIR` (default `./sessions`) and survive restarts;

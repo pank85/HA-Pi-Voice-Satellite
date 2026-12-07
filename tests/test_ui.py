@@ -37,14 +37,13 @@ def _valid_form(**overrides: str) -> dict[str, str]:
         "tts_length_scale": "1.15",
         "pi_agent_url": "http://127.0.0.1:8091",
         "reply_language": "el",
-        "pi_provider": "openai",
-        "pi_model": "gpt-test",
-        "pi_base_url": "https://model.example/v1",
+        "llm_model": "gpt-test",
+        "llm_openai_compatible_url": "https://model.example/v1",
         "output_sample_rate": "48000",
         "silence_seconds": "0.9",
         "speech_threshold": "600",
         "log_level": "INFO",
-        "pi_api_key": "",
+        "llm_openai_compatible_api_key": "",
         "satellite_noise_psk": "",
     }
     payload.update(overrides)
@@ -65,7 +64,7 @@ async def test_settings_page_renders_all_fields_and_no_restart_button(tmp_path: 
     assert resp.status_code == 200
     assert resp.headers.get("cache-control") == "no-store"
     html = resp.text
-    for field_name in ("pi_agent_url", "reply_language", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level", "pi_api_key"):
+    for field_name in ("pi_agent_url", "reply_language", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level", "llm_openai_compatible_api_key"):
         assert f'name="{field_name}"' in html
     assert 'action="/settings/general"' in html
 
@@ -104,7 +103,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
                 silence_seconds="1.2",
                 speech_threshold="750",
                 log_level="DEBUG",
-                pi_api_key=api_secret,
+                llm_openai_compatible_api_key=api_secret,
                 satellite_noise_psk=psk_secret,
             ),
         )
@@ -118,7 +117,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
 
         settings = load_settings(
             config_path=str(cfg_path),
-            environ={"PI_API_KEY": api_secret, "SATELLITE_NOISE_PSK": psk_secret},
+            environ={"LLM_OPENAI_COMPATIBLE_API_KEY": api_secret, "SATELLITE_NOISE_PSK": psk_secret},
         )
         assert settings.satellite_host == "192.0.2.77"
         assert settings.stt_model == "medium"
@@ -134,10 +133,9 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         # Verify .env has mode 0600 and stores the secrets.
         assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
         env_raw = env_path.read_text(encoding="utf-8")
-        assert f"PI_API_KEY={api_secret}" in env_raw
-        assert "PI_PROVIDER=openai" in env_raw
-        assert "PI_MODEL=gpt-test" in env_raw
-        assert "PI_BASE_URL=https://model.example/v1" in env_raw
+        assert f"LLM_OPENAI_COMPATIBLE_API_KEY={api_secret}" in env_raw
+        assert "LLM_MODEL=gpt-test" in env_raw
+        assert "LLM_OPENAI_COMPATIBLE_URL=https://model.example/v1" in env_raw
         assert f"SATELLITE_NOISE_PSK={psk_secret}" in env_raw
 
         # Verify HTML and JSON endpoints NEVER render secrets back.
@@ -158,7 +156,7 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         assert body["settings"]["stt"]["model"] == "medium"
         assert body["settings"]["tts"]["length_scale"] == 1.05
         assert body["secrets"] == {
-            "PI_API_KEY": True,
+            "LLM_OPENAI_COMPATIBLE_API_KEY": True,
             "SATELLITE_NOISE_PSK": True,
             "STT_API_KEY": False,
         "TTS_API_KEY": False,
@@ -168,11 +166,11 @@ async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> 
         # Saving again with empty secret inputs must preserve existing secrets.
         second_post = await client.post(
             "/settings",
-            data=_valid_form(satellite_host="192.0.2.88", pi_api_key="", satellite_noise_psk=""),
+            data=_valid_form(satellite_host="192.0.2.88", llm_openai_compatible_api_key="", satellite_noise_psk=""),
         )
         assert second_post.status_code == 303
         env_after = env_path.read_text(encoding="utf-8")
-        assert f"PI_API_KEY={api_secret}" in env_after
+        assert f"LLM_OPENAI_COMPATIBLE_API_KEY={api_secret}" in env_after
         assert f"SATELLITE_NOISE_PSK={psk_secret}" in env_after
 
 
@@ -192,7 +190,7 @@ async def test_settings_post_validation_error_never_echoes_secrets(tmp_path: Pat
             "/settings",
             data=_valid_form(
                 stt_uri="ftp://127.0.0.1:10300",  # invalid scheme, must be tcp:// or http(s)://
-                pi_api_key=leaked_api,
+                llm_openai_compatible_api_key=leaked_api,
                 satellite_noise_psk=leaked_psk,
             ),
         )
@@ -217,7 +215,7 @@ async def test_settings_post_invalid_secret_control_char_aborts_before_toml_writ
     ) as client:
         resp = await client.post(
             "/settings",
-            data=_valid_form(pi_api_key="bad-key\nEXTRA=1"),
+            data=_valid_form(llm_openai_compatible_api_key="bad-key\nEXTRA=1"),
         )
 
     assert resp.status_code == 422
@@ -386,7 +384,7 @@ async def test_session_send_uses_pi_agent_and_logs(tmp_path: Path, monkeypatch) 
         cfg_path,
         {"satellite": {"host": "192.0.2.1"}, "pi": {"agent_url": "http://agent:8091"}},
     )
-    env_path.write_text("PI_API_KEY=test-api-key\n", encoding="utf-8")
+    env_path.write_text("LLM_OPENAI_COMPATIBLE_API_KEY=test-api-key\n", encoding="utf-8")
     log_path.write_text("", encoding="utf-8")
 
     calls: dict[str, Any] = {}
@@ -481,7 +479,7 @@ async def test_voices_page_lists_and_download_route(tmp_path: Path, monkeypatch)
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
-    env.write_text("PI_API_KEY=test-key\n", encoding="utf-8")
+    env.write_text("LLM_OPENAI_COMPATIBLE_API_KEY=test-key\n", encoding="utf-8")
 
     app = create_app(config_path=cfg, env_path=env, piper_voices_dir=tmp_path)
     async with httpx.AsyncClient(
@@ -682,7 +680,7 @@ async def test_ha_only_save_requires_new_or_existing_token(tmp_path: Path, monke
 @pytest.mark.parametrize("scope,payload,location", [
     ("device", {"satellite_host": "192.0.2.44", "ha_token": ""}, "/device?saved=1"),
     ("voice", {"stt_language": "en", "tts_model": "model"}, "/voices?saved=1"),
-    ("general", {"pi_agent_url": "http://agent:8091", "pi_provider": "openai", "ha_only": "false"}, "/?saved=1"),
+    ("general", {"pi_agent_url": "http://agent:8091", "llm_model": "m", "ha_only": "false"}, "/?saved=1"),
 ])
 async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, payload: dict[str, str], location: str) -> None:
     cfg = tmp_path / "satellite.toml"
@@ -690,7 +688,7 @@ async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, pa
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"},
                               "pi": {"agent_url": "http://existing:8091"},
                               "service": {"request_timeout": 90}})
-    env.write_text("HASS_TOKEN=existing-token\nPI_API_KEY=existing-key\n")
+    env.write_text("HASS_TOKEN=existing-token\nLLM_OPENAI_COMPATIBLE_API_KEY=existing-key\n")
     app = create_app(config_path=cfg, env_path=env, device_list=lambda _: [])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.post("/settings/" + scope, data={**payload, "log_level": "ERROR"} if scope != "general" else payload)
@@ -709,7 +707,7 @@ async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, pa
             assert values["tts"]["model"] == "model"
         if scope == "general":
             assert values["pi"]["agent_url"] == "http://agent:8091"
-            assert "PI_PROVIDER=openai" in env.read_text()
+            assert "LLM_MODEL=m" in env.read_text()
         assert "existing-token" in env.read_text()
 
 
@@ -723,7 +721,7 @@ async def test_scoped_errors_and_origin_protection(tmp_path: Path, scope: str, f
             forbidden = await client.post("/settings/" + scope, data={field: "invalid"}, headers=headers)
             assert forbidden.status_code == 403
             assert forbidden.headers["cache-control"] == "no-store"
-        response = await client.post("/settings/" + scope, data={field: "invalid", "pi_api_key": "never-echo"})
+        response = await client.post("/settings/" + scope, data={field: "invalid", "llm_openai_compatible_api_key": "never-echo"})
         assert response.status_code == 422
         assert "never-echo" not in response.text
         assert response.headers["cache-control"] == "no-store"
@@ -816,7 +814,7 @@ async def test_saving_the_default_prompt_keeps_the_builtin(tmp_path: Path) -> No
     ) as client:
         response = await client.post("/settings/general", data={"system_prompt": VOICE_PROMPT_TEMPLATE})
     assert response.status_code == 303
-    settings = load_settings(str(cfg), environ={"PI_API_KEY": "k"})
+    settings = load_settings(str(cfg), environ={"LLM_OPENAI_COMPATIBLE_API_KEY": "k"})
     assert settings.system_prompt is None
     assert 'system_prompt = ""' in cfg.read_text(encoding="utf-8")
 
@@ -834,7 +832,7 @@ async def test_saving_a_tweaked_prompt_stores_the_override(tmp_path: Path) -> No
         response = await client.post("/settings/general", data={"system_prompt": tweaked})
         assert response.status_code == 303
         page = await client.get("/")
-    settings = load_settings(str(cfg), environ={"PI_API_KEY": "k"})
+    settings = load_settings(str(cfg), environ={"LLM_OPENAI_COMPATIBLE_API_KEY": "k"})
     assert settings.system_prompt == tweaked
     assert "(1-2 προτάσεις)" in page.text
 
@@ -859,7 +857,7 @@ async def test_general_settings_save_keywords_and_prompt(tmp_path: Path) -> None
         assert response.status_code == 303
         page = await client.get("/")
 
-    settings = load_settings(str(cfg), environ={"PI_API_KEY": "k"})
+    settings = load_settings(str(cfg), environ={"LLM_OPENAI_COMPATIBLE_API_KEY": "k"})
     assert settings.ha_on_words == ("φώτισε", "turn on")
     assert settings.ha_off_words == ()
     assert settings.ha_generic_words == ("φως", "lamp")
@@ -1046,17 +1044,17 @@ def test_satellite_restarter_reports_a_dead_process(tmp_path: Path) -> None:
     assert "not running" in message
 
 
-async def test_pi_runtime_settings_can_be_cleared(tmp_path: Path) -> None:
+async def test_llm_runtime_settings_can_be_cleared(tmp_path: Path) -> None:
     from ha_pi_voice_satellite.config import read_env_values
 
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
-    env.write_text("PI_PROVIDER=openai\nPI_MODEL=old-model\n", encoding="utf-8")
+    env.write_text("LLM_OPENAI_COMPATIBLE_URL=https://example.test/v1\nLLM_MODEL=old-model\n", encoding="utf-8")
     app = create_app(config_path=cfg, env_path=env)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings/general", data={"pi_model": ""})
+        response = await client.post("/settings/general", data={"llm_model": ""})
     assert response.status_code == 303
     values = read_env_values(env)
-    assert values["PI_MODEL"] == ""
-    assert values["PI_PROVIDER"] == "openai"
+    assert values["LLM_MODEL"] == ""
+    assert values["LLM_OPENAI_COMPATIBLE_URL"] == "https://example.test/v1"

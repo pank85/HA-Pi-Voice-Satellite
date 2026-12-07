@@ -14,10 +14,9 @@ spec.loader.exec_module(entrypoint)
 class SecretLoadingTests(unittest.TestCase):
     def test_ui_secrets_round_trip(self):
         secrets = {
-            'API_SERVER_KEY': 'spaces "quotes" $dollar `tick` \\slash',
+            'LLM_OPENAI_COMPATIBLE_API_KEY': 'spaces "quotes" $dollar `tick` \\slash',
             'HASS_TOKEN': 'home assistant token',
             'SATELLITE_PASSWORD': 'password',
-            'LITELLM_API_KEY': 'litellm',
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / '.env'

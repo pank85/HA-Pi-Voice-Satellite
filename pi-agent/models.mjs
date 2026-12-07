@@ -1,32 +1,30 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 
-// The Pi CLI's agent directory holds settings.json, models.json and auth.json.
+// The Pi CLI's agent directory holds settings.json and auth.json.
 export function agentConfigDir(env) {
   return env.PI_CODING_AGENT_DIR || (env.HOME ? join(env.HOME, '.pi', 'agent') : '');
 }
 
-function hasCliConfig(dir) {
-  return Boolean(dir) && ['settings.json', 'models.json', 'auth.json'].some((name) => existsSync(join(dir, name)));
-}
-
-function registerCustomProvider(models, env) {
-  if (!env.PI_BASE_URL || !env.PI_MODEL) throw new Error('PI_BASE_URL and PI_MODEL are required for openai-compatible');
+function registerOpenAICompatibleProvider(models, env) {
+  const rawUrl = env.LLM_OPENAI_COMPATIBLE_URL;
+  const modelId = env.LLM_MODEL;
+  if (!rawUrl || !modelId) throw new Error('LLM_OPENAI_COMPATIBLE_URL and LLM_MODEL are required');
   let url;
-  try { url = new URL(env.PI_BASE_URL); } catch { throw new Error('Invalid PI_BASE_URL'); }
+  try { url = new URL(rawUrl); } catch { throw new Error('Invalid LLM_OPENAI_COMPATIBLE_URL'); }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('Invalid PI_BASE_URL');
+    throw new Error('Invalid LLM_OPENAI_COMPATIBLE_URL');
   }
   const baseUrl = url.href.replace(/\/$/, '');
+  const apiKey = env.LLM_OPENAI_COMPATIBLE_API_KEY || '';
   models.registerProvider('openai-compatible', {
     name: 'OpenAI-compatible',
     baseUrl,
     api: 'openai-completions',
-    apiKey: env.PI_API_KEY || 'unused',
-    authHeader: Boolean(env.PI_API_KEY),
+    apiKey: apiKey || 'unused',
+    authHeader: Boolean(apiKey),
     models: [{
-      id: env.PI_MODEL, name: env.PI_MODEL, api: 'openai-completions', baseUrl,
+      id: modelId, name: modelId, api: 'openai-completions', baseUrl,
       reasoning: false, input: ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 128000, maxTokens: 4096,
@@ -34,43 +32,14 @@ function registerCustomProvider(models, env) {
   });
 }
 
-// The Pi runtime backed by the Pi CLI configuration when present, plus an optional custom provider.
+// A single OpenAI-compatible provider configured explicitly through LLM_* variables.
 export async function createConfiguredModels(env) {
-  const dir = agentConfigDir(env);
-  const models = await ModelRuntime.create({
-    ...(dir ? { authPath: join(dir, 'auth.json'), modelsPath: join(dir, 'models.json') } : {}),
-    allowModelNetwork: false,
-  });
-  if (env.PI_PROVIDER === 'openai-compatible') {
-    registerCustomProvider(models, env);
-  } else if (env.PI_API_KEY && env.PI_PROVIDER) {
-    // One key field in the UI works for every built-in provider, not just
-    // the provider-specific environment variables Pi reads by default.
-    await models.setRuntimeApiKey(env.PI_PROVIDER, env.PI_API_KEY);
-  }
+  const models = await ModelRuntime.create({ allowModelNetwork: false });
+  registerOpenAICompatibleProvider(models, env);
   return models;
 }
 
-function settingsDefault(env) {
-  const dir = agentConfigDir(env);
-  if (!dir) return undefined;
-  try {
-    const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'));
-    if (settings.defaultProvider && settings.defaultModel) {
-      return { provider: settings.defaultProvider, modelId: settings.defaultModel };
-    }
-  } catch {}
-  return undefined;
-}
-
-// Explicit env wins, then the CLI's saved default, then the first available model.
 export async function resolveModel(models, env) {
-  if (env.PI_PROVIDER && env.PI_MODEL) return { provider: env.PI_PROVIDER, modelId: env.PI_MODEL };
-  const saved = settingsDefault(env);
-  if (saved) return saved;
-  if (hasCliConfig(agentConfigDir(env))) {
-    const available = await models.getAvailable();
-    if (available[0]) return { provider: available[0].provider, modelId: available[0].id };
-  }
-  throw new Error('PI_PROVIDER and PI_MODEL are required');
+  if (!env.LLM_MODEL) throw new Error('LLM_MODEL is required');
+  return { provider: 'openai-compatible', modelId: env.LLM_MODEL };
 }

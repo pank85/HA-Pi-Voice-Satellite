@@ -558,7 +558,7 @@ async def test_http_speech_adapters_use_their_own_keys() -> None:
         if request.url.path.endswith("transcriptions"):
             return httpx.Response(200, json={"text": "hello"})
         return httpx.Response(200, content=_encode_wav(_sine_pcm(16000, 0.1)))
-    settings = _make_settings(stt_uri="http://localhost/v1", tts_uri="http://localhost/v1", stt_api_key="stt-key", tts_api_key="tts-key", litellm_api_key="old-key")
+    settings = _make_settings(stt_uri="http://localhost/v1", tts_uri="http://localhost/v1", stt_api_key="stt-key", tts_api_key="tts-key")
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         assert await LiteLLMSTT(settings, http_client=client).transcribe(_sine_pcm(16000, 0.1)) == "hello"
         await LiteLLMTTS(settings, http_client=client).synthesize("hello")

@@ -39,10 +39,10 @@ export function createAgentServer(conversation) {
   });
 }
 
-export function mergePiEnv(env, text) {
+export function mergeRuntimeEnv(env, text) {
   const merged = { ...env };
   for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?(PI_[A-Z0-9_]+)\s*=(.*)$/.exec(line);
+    const match = /^\s*(?:export\s+)?((?:PI|LLM)_[A-Z0-9_]+)\s*=(.*)$/.exec(line);
     if (!match) continue;
     let value = match[2].trim();
     if (value.startsWith('"') && value.endsWith('"')) {
@@ -59,7 +59,7 @@ async function loadEnv(env) {
   if (!env.ENV_FILE) return env;
   try {
     const text = await readFile(env.ENV_FILE, 'utf8');
-    return mergeSearchEnv(mergePiEnv(env, text), text);
+    return mergeSearchEnv(mergeRuntimeEnv(env, text), text);
   } catch {
     return env;
   }

@@ -1,5 +1,5 @@
 # Example non-secret configuration. Pass with: --config satellite.example.toml
-# Secrets (PI_API_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) must come
+# Secrets (LLM_OPENAI_COMPATIBLE_API_KEY, SATELLITE_NOISE_PSK, SATELLITE_PASSWORD) must come
 # from the environment - they are rejected in this file.
 
 [satellite]

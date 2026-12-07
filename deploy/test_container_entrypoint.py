@@ -15,7 +15,7 @@ spec.loader.exec_module(entrypoint)
 
 class ResolveEnvTests(unittest.TestCase):
     def test_defaults_and_secrets(self):
-        secrets = {'API_SERVER_KEY': 'key', 'LITELLM_API_KEY': 'litellm', 'STT_API_KEY': 'stt'}
+        secrets = {'LLM_OPENAI_COMPATIBLE_API_KEY': 'key', 'HASS_TOKEN': 'hass', 'STT_API_KEY': 'stt'}
         with tempfile.TemporaryDirectory() as directory:
             env_path = Path(directory) / '.env'
             write_env_secrets(env_path, secrets)
