@@ -1,4 +1,4 @@
-"""Command-line entrypoint for Hermes Voice Satellite."""
+"""Command-line entrypoint for HA Pi Voice Satellite."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Hermes Voice Satellite bridge
+Description=HA Pi Voice Satellite bridge
 After=network-online.target
 Wants=network-online.target
 

@@ -21,8 +21,10 @@ are exported.
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 from ha_pi_voice_satellite.config import _ALLOWED_SECRET_ENV_KEYS, read_env_values
@@ -36,6 +38,13 @@ DEFAULTS = {
     'PIPER_VOICES_DIR': '/piper-data',
     'UI_HOST': '0.0.0.0',
     'UI_PORT': '8080',
+    'PI_AGENT_URL': 'http://127.0.0.1:8091',
+    'PI_HOST': '127.0.0.1',
+    'PI_PORT': '8091',
+    'PI_SESSION_DIR': '/data/sessions',
+    'PI_WORKSPACE': '/data',
+    'PI_CODING_AGENT_DIR': '/config/pi-agent',
+    'PI_AGENT_STARTUP_TIMEOUT': '30',
 }
 
 RESTART_DELAY_SECONDS = 2.0
@@ -54,6 +63,21 @@ def resolve_env(environ: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def prepare_config(env: dict[str, str], *, example_path: Path | None = None) -> None:
+    for key in ('CONFIG_PATH', 'ENV_FILE', 'LOG_FILE', 'STATUS_FILE', 'SATELLITE_PID_FILE'):
+        Path(env[key]).parent.mkdir(parents=True, exist_ok=True)
+    for key in ('PI_CODING_AGENT_DIR', 'PI_SESSION_DIR', 'PI_WORKSPACE'):
+        Path(env[key]).mkdir(parents=True, exist_ok=True)
+    config_path = Path(env['CONFIG_PATH'])
+    if config_path.exists():
+        return
+    source = example_path or Path('/app/satellite.example.toml')
+    text = source.read_text(encoding='utf-8')
+    text = text.replace('tcp://127.0.0.1:10300', 'tcp://host.docker.internal:10300')
+    text = text.replace('tcp://127.0.0.1:10200', 'tcp://host.docker.internal:10200')
+    config_path.write_text(text, encoding='utf-8')
+
+
 def start_children(env: dict[str, str]) -> list[subprocess.Popen]:
     return [
         subprocess.Popen(
@@ -62,6 +86,54 @@ def start_children(env: dict[str, str]) -> list[subprocess.Popen]:
         ),
         subprocess.Popen(['piper-http'], env=env),
     ]
+
+
+def start_agent(env: dict[str, str]) -> subprocess.Popen:
+    return subprocess.Popen(['node', '/app/pi/server.mjs'], env=env)
+
+
+def wait_for_agent(
+    env: dict[str, str],
+    agent: subprocess.Popen,
+    *,
+    timeout: float | None = None,
+    sleep=time.sleep,
+    opener=urllib.request.urlopen,
+) -> None:
+    seconds = float(timeout if timeout is not None else env.get('PI_AGENT_STARTUP_TIMEOUT', '30'))
+    deadline = time.monotonic() + seconds
+    url = f"http://127.0.0.1:{env['PI_PORT']}/health"
+    while time.monotonic() < deadline:
+        if agent.poll() is not None:
+            raise RuntimeError(f'Pi agent exited with status {agent.returncode} during startup')
+        try:
+            with opener(url, timeout=2) as response:
+                if response.status == 200:
+                    return
+        except OSError:
+            pass
+        sleep(0.5)
+    raise RuntimeError(f'Pi agent did not become healthy at {url}')
+
+
+def monitor_agent(agent: subprocess.Popen, stop_event: threading.Event) -> None:
+    while not stop_event.wait(1.0):
+        if agent.poll() is not None:
+            print(f'Pi agent exited with status {agent.returncode}; stopping', file=sys.stderr)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
+
+
+def stop_children(children: list[subprocess.Popen]) -> None:
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+    for child in children:
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
 
 
 def satellite_command(env: dict[str, str]) -> list[str]:
@@ -119,8 +191,18 @@ def supervise_satellite(
 
 def main(environ: dict[str, str] | None = None) -> None:
     env = resolve_env(dict(os.environ if environ is None else environ))
-    start_children(env)
-    supervise_satellite(env)
+    prepare_config(env)
+    agent = start_agent(env)
+    stop = threading.Event()
+    threading.Thread(target=monitor_agent, args=(agent, stop), daemon=True).start()
+    children: list[subprocess.Popen] = []
+    try:
+        wait_for_agent(env, agent)
+        children = start_children(env)
+        supervise_satellite(env)
+    finally:
+        stop.set()
+        stop_children([agent, *children])
 
 
 if __name__ == '__main__':

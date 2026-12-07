@@ -1,15 +1,18 @@
-The service uses `@earendil-works/pi-coding-agent`, which provides the full
-agent loop, tools, extensions and persistent session storage. Sessions are
+# Pi agent
+
+The voice application runs this agent as a supervised child inside its single
+container. It listens on loopback (`127.0.0.1:8091` by default) and the Python
+application reaches it through `PI_AGENT_URL`; Home Assistant's fast path stays
+ahead of it. `deploy/container-entrypoint.py` starts it before the UI and the
+satellite.
+
+The agent uses `@earendil-works/pi-coding-agent`, which provides the full agent
+loop, tools, extensions and persistent session storage. Sessions are
 append-only files under `PI_SESSION_DIR` and are resumed after a restart; the
 lower-level `pi-durable` package was not used because it does not run the full
 coding-agent toolset.
 
-# Pi agent service
-
-This service runs one persistent Pi conversation through the Pi SDK and
-exposes a minimal internal HTTP interface. The Python application reaches it
-through `PI_AGENT_URL` (for example `http://127.0.0.1:8091`); Home Assistant's
-fast path stays ahead of it.
+For local development outside the container:
 
 ```sh
 npm ci --prefix pi-agent
@@ -44,6 +47,14 @@ The agent gets a `web_search` tool when one of these is configured:
 Search keys saved through the UI are read from `ENV_FILE` (`/config/.env` in
 Compose).
 
+## Home Assistant
+
+The agent gets a `home_assistant` tool when both `HASS_URL` and `HASS_TOKEN`
+are set. It can read the installation identity, list and inspect entities, and
+call services. Credentials stay in the deployment environment; the model is
+told never to ask for or print them. Without the tool the agent can still
+answer general HA questions but cannot act on the installation.
+
 ## HTTP API
 
 `GET /health` checks the HTTP process. `POST /turn` accepts JSON such as
@@ -54,5 +65,4 @@ not blindly retry without the same ID.
 
 The server has **no authentication** and defaults to `127.0.0.1:8091`. Do not
 expose it to untrusted clients or publish it directly.
-
 Run the offline tests with `npm test --prefix pi-agent`.

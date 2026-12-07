@@ -34,11 +34,11 @@ Docker stack.
     docker compose -f deploy/docker-compose.yml up -d --build
     docker compose -f deploy/docker-compose.yml ps
 
-The one-shot `init` service initializes the shared config volume only when the
-configuration does not already exist. The `pi` service runs the embedded agent;
-the `app` service runs the satellite bridge, web UI and Piper HTTP adapter. The
-Compose file does not include Whisper, Piper or Home Assistant; point the app at
-those services or use HTTP speech endpoints.
+The `app` service is the whole stack: its entrypoint starts the embedded Pi
+agent on loopback, the satellite bridge, the web UI and the Piper HTTP adapter,
+and seeds the shared config volume only when the configuration does not already
+exist. The Compose file does not include Whisper, Piper or Home Assistant; point
+the app at those services or use HTTP speech endpoints.
 
 Open `http://127.0.0.1:8080/` on the Docker host. Configure the satellite and
 its API encryption key on the Device page, speech providers on the Voice page,
@@ -49,18 +49,19 @@ mode supports only recognized direct commands, not general conversation.
 Secrets are write-only. After saving, restart the affected services and inspect
 logs:
 
-    docker compose -f deploy/docker-compose.yml restart app pi
-    docker compose -f deploy/docker-compose.yml logs -f app pi
+    docker compose -f deploy/docker-compose.yml restart app
+    docker compose -f deploy/docker-compose.yml logs -f app
 
-The UI and the services share `/config/satellite.toml` (non-secret settings)
-and `/config/.env` (secrets and Pi runtime settings, mode `0600`) in a Docker
-volume. Services load settings at startup; saving in the UI does not restart
-them. Never put secrets into TOML, Git, logs, or chat. Existing config is not
-overwritten by `init` on later starts.
+The UI and the embedded services share `/config/satellite.toml` (non-secret
+settings) and `/config/.env` (secrets and Pi runtime settings, mode `0600`) in a
+Docker volume. Services load settings at startup; saving in the UI does not
+restart them. Never put secrets into TOML, Git, logs, or chat. Existing config is
+not overwritten by the entrypoint on later starts.
 
 Host ports 8080 (UI), 8093 (Piper HTTP), 10300 (whisper) and 10200 (piper) are
-examples; bind them to loopback by default. From another machine use an SSH
-tunnel or deliberately secure any changed exposure. Inside a container,
+examples; bind them to loopback by default. The Pi agent listens on loopback
+inside the app container and is never published. From another machine use an
+SSH tunnel or deliberately secure any changed exposure. Inside a container,
 `127.0.0.1` refers to that container, not the Docker host. Use
 `host.docker.internal` for a service on the Docker host, or a reachable LAN
 address for another machine. Host services must listen on an interface

@@ -1,69 +1,11 @@
 name: pi-voice-satellite
-# Run from the repository root with --env-file .env. Speech services are external.
+# Run from the repository root with --env-file .env.
+# Speech-to-text and text-to-speech are external Wyoming services on the host.
 services:
-  init:
-    image: pi-voice-satellite:local
-    build:
-      context: ..
-    user: "0:0"
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        mkdir -p /config /piper-data /pi-data /config/pi-agent
-        chown 10001:10001 /config /piper-data /pi-data
-        chown -R 10001:10001 /config/pi-agent
-        if [ ! -e /config/satellite.toml ]; then
-          sed -e 's|tcp://127.0.0.1:10300|tcp://host.docker.internal:10300|' \
-              -e 's|tcp://127.0.0.1:10200|tcp://host.docker.internal:10200|' \
-              -e 's|http://127.0.0.1:8091|http://pi:8091|' \
-              /app/satellite.example.toml > /config/satellite.toml
-          chown 10001:10001 /config/satellite.toml
-        fi
-    volumes:
-      - config:/config
-      - piper-data:/piper-data
-      - pi-data:/pi-data
-    restart: "no"
-
-  pi:
-    build:
-      context: ..
-      dockerfile: pi-agent/Dockerfile
-    depends_on:
-      init:
-        condition: service_completed_successfully
-    env_file:
-      - path: ../.env
-        required: false
-    environment:
-      # Model settings come from ../.env or /config/.env (UI). Unset means:
-      # use the Pi CLI default from settings.json, else the first available model.
-      PI_HOST: 0.0.0.0
-      PI_CODING_AGENT_DIR: /config/pi-agent
-      ENV_FILE: /config/.env
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - pi-data:/data
-      - config:/config
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-
-  # The app retains the existing web UI, TTS bridge and satellite engine.
   app:
     image: pi-voice-satellite:local
     build:
       context: ..
-    depends_on:
-      init:
-        condition: service_completed_successfully
-      pi:
-        condition: service_healthy
     env_file:
       - path: ../.env
         required: false
@@ -75,6 +17,12 @@ services:
       LOG_FILE: /config/satellite.log
       STATUS_FILE: /config/status.json
       PIPER_VOICES_DIR: /piper-data
+      PI_AGENT_URL: http://127.0.0.1:8091
+      PI_HOST: 127.0.0.1
+      PI_PORT: "8091"
+      PI_SESSION_DIR: /data/sessions
+      PI_WORKSPACE: /data
+      PI_CODING_AGENT_DIR: /config/pi-agent
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
@@ -84,12 +32,13 @@ services:
     volumes:
       - config:/config
       - piper-data:/piper-data
+      - pi-data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/', timeout=3); u.urlopen('http://127.0.0.1:8091/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 20s
+      start_period: 30s
 
 volumes:
   piper-data:

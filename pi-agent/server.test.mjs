@@ -21,19 +21,23 @@ test('private API validates and forwards a turn', async () => {
   }
 });
 
-test('agent and LLM settings come from the shared env file', () => {
+test('agent, LLM and Home Assistant settings come from the shared env file', () => {
   const merged = mergeRuntimeEnv({ PI_PORT: '8091' }, [
     '# shared config',
     'LLM_URL=https://example.test/v1',
     'LLM_MODEL="gpt-5"',
     'LLM_API_KEY=',
     'PI_SESSION_DIR=/data/sessions',
-    'HASS_TOKEN=not-for-agent',
+    'HASS_URL=http://ha.local:8123',
+    'HASS_TOKEN=not-for-the-model',
+    'HASS_ONLY=false',
   ].join('\n'));
   assert.equal(merged.LLM_URL, 'https://example.test/v1');
   assert.equal(merged.LLM_MODEL, 'gpt-5');
   assert.equal(merged.LLM_API_KEY, undefined);
   assert.equal(merged.PI_SESSION_DIR, '/data/sessions');
   assert.equal(merged.PI_PORT, '8091');
-  assert.equal(merged.HASS_TOKEN, undefined);
+  assert.equal(merged.HASS_URL, 'http://ha.local:8123');
+  assert.equal(merged.HASS_TOKEN, 'not-for-the-model');
+  assert.equal(merged.HASS_ONLY, undefined);
 });

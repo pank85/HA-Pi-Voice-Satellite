@@ -15,7 +15,7 @@ Home Assistant in the audio or conversation loop.
 - Firmware: `firmware/` with its own `.venv` (ESPHome) and a gitignored `secrets.yaml`
 - Stock firmware backup: `firmware/stock/`
 - Embedded agent: `pi-agent/` (Pi SDK, durable session files); tests: `npm test --prefix pi-agent`
-- Stack definition: `deploy/docker-compose.yml` (init, pi agent, app; no whisper/piper)
+- Stack definition: `deploy/docker-compose.yml` (one app container running the Pi agent, UI, Piper bridge and satellite; no whisper/piper)
 - Agent-driven setup: `INSTALL.md`; human docs: `README.md`, `firmware/README.md`
 
 ## Device facts (ESPHome voice satellite)

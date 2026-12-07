@@ -201,7 +201,7 @@ class ConversationPipeline:
                 chat_task.cancel()
                 raise
             if not isinstance(raw_reply, str):
-                raise ServiceError("Chat adapter returned non-text reply", stage="hermes")
+                raise ServiceError("Chat adapter returned non-text reply", stage="pi")
             reply = raw_reply.strip()
             if on_stage is not None:
                 on_stage("intent_end", reply)

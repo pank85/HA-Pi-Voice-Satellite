@@ -50,6 +50,23 @@ test('SDK conversation answers, replays request ids, and survives a restart', as
   }
 });
 
+test('Home Assistant tool is active when its credentials are configured', async () => {
+  const { directory, agentDir, models, model, sessionDir, cleanup } = await fixture();
+  try {
+    const conversation = await openConversation({
+      sessionDir, cwd: directory, agentDir, models, model,
+      env: { HASS_URL: 'http://ha.local:8123', HASS_TOKEN: 'secret' },
+    });
+    try {
+      assert.ok(conversation.tools().includes('home_assistant'));
+    } finally {
+      await conversation.close();
+    }
+  } finally {
+    await cleanup();
+  }
+});
+
 test('per-turn instructions are appended to the Pi system prompt', async () => {
   const { directory, agentDir, faux, models, model, sessionDir, cleanup } = await fixture();
   try {

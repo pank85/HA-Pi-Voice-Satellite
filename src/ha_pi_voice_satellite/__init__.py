@@ -1,4 +1,4 @@
-"""Hermes Voice Satellite package."""
+"""HA Pi Voice Satellite package."""
 
 from .config import ConfigError, Settings, load_settings
 

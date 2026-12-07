@@ -4,13 +4,14 @@ Self-contained voice satellite for ESPHome devices. The ESPHome native API
 carries microphone and speaker audio; local or hosted STT/TTS services do the
 speech conversion; and an embedded [Pi](https://github.com/earendil-works/pi)
 agent from the [Pi SDK](https://github.com/earendil-works/pi) handles the
-conversation. The Pi agent runs as its own small HTTP service in the same
-Compose stack and keeps a durable, append-only Pi session on disk, so
+conversation. The Pi agent runs as a supervised child inside the same
+container and keeps a durable, append-only Pi session on disk, so
 conversation state survives restarts.
 
 Home Assistant is optional and is never in the audio path: when its URL and
 token are configured, recognized simple HA commands can take a fast path
-instead of calling the agent.
+instead of calling the agent, and the agent gets a `home_assistant` tool for
+the remaining HA reads and service calls.
 
 ## Architecture
 
@@ -19,18 +20,19 @@ ESPHome satellite
   └─ app (Python)
        ├─ STT  (Wyoming whisper or OpenAI-compatible HTTP)
        ├─ Home Assistant fast path (optional)
-       ├─ PiChat ──HTTP──> pi agent service (Node)
+       ├─ PiChat ──HTTP──> Pi agent (Node, loopback)
        │                      └─ Pi SDK + durable session
        └─ TTS  (Wyoming piper or OpenAI-compatible HTTP)
 ```
 
 - `src/ha_pi_voice_satellite/` is the audio, pipeline, satellite client, web UI
   and configuration code.
-- `pi-agent/` is the Pi conversation service: `POST /turn` runs one prompt in a
-  durable session; `GET /health` reports liveness.
-- `deploy/docker-compose.yml` runs the Pi service and the app together. The app
-  reaches Pi at `http://pi:8091`; nothing outside the stack is required for the
-  agent.
+- `pi-agent/` is the Pi conversation runtime: `POST /turn` runs one prompt in
+  a durable session; `GET /health` reports liveness.
+- `deploy/docker-compose.yml` runs one app container that starts the Pi agent,
+  the web UI, the Piper bridge and the satellite. The app reaches Pi at
+  `http://127.0.0.1:8091`; only speech services (and optionally Home Assistant)
+  live outside the container.
 
 ## Deployment
 
@@ -42,13 +44,13 @@ docker compose -f deploy/docker-compose.yml up -d --build
 docker compose -f deploy/docker-compose.yml logs -f app
 ```
 
-The Compose stack runs:
+The Compose stack runs one `app` container:
 
-- `init` (one-shot): creates the shared volumes and seeds
-  `/config/satellite.toml` from the example, rewriting loopback speech URIs to
-  `host.docker.internal`. Existing configuration is never overwritten.
-- `pi`: the embedded Pi agent, with its durable session on the `pi-data` volume.
-- `app`: the satellite service, web UI and Piper HTTP bridge.
+- `app`: the satellite service, web UI and Piper HTTP bridge, plus a supervised
+  Pi agent on loopback with its durable session on the `pi-data` volume. On
+  first start the entrypoint seeds `/config/satellite.toml` from the example,
+  rewriting loopback speech URIs to `host.docker.internal`; existing
+  configuration is never overwritten.
 
 The Compose file does **not** bundle Whisper, Piper or Home Assistant. Run the
 speech services you need separately and point the app at reachable addresses,
@@ -59,10 +61,9 @@ The UI is published at `127.0.0.1:${UI_PORT:-8080}` and the Piper bridge at
 access. For remote administration use an authenticated, encrypted access method
 such as an SSH tunnel.
 
-**Security:** the UI and the Pi service have no authentication. The Pi service
-binds to loopback by default; Compose sets `PI_HOST=0.0.0.0` inside the
-container so the app can reach it, without publishing the port. Keep it on a
-private network. Anyone who can
+**Security:** the UI and the Pi agent have no authentication. The Pi agent
+binds to loopback inside the container and its port is never published. Keep
+the container on a private network. Anyone who can
 reach the UI can change configuration, issue device actions and read or write
 the session. Do not expose either port to an untrusted network. Secret fields
 are write-only in the UI, not a substitute for access control.
@@ -76,9 +77,9 @@ docker compose -f deploy/docker-compose.yml restart app
 
 The UI saves non-secret settings in `/config/satellite.toml`, and supported
 secrets and Pi runtime settings in `/config/.env` (mode `0600`). The app
-entrypoint loads that file at startup; the Pi service also reads it at startup
-for the `LLM_*` model settings and search keys. Protect the
-volume and its backups.
+entrypoint loads that file at startup and passes the same environment to the Pi
+agent, which also reads `LLM_*` model settings and search keys from it. Protect
+the volume and its backups.
 
 ## Web UI
 
@@ -107,10 +108,11 @@ optionally an API key:
 | Model id | Settings page → `LLM_MODEL`, stored in `/config/.env` |
 | API key | Settings page → `LLM_API_KEY`, stored in `/config/.env` |
 
-The Pi container loads `/config/.env` when it starts; non-empty file values
+The app container loads `/config/.env` when it starts; non-empty file values
 override same-named Compose environment values. `.env` at the repository root
 is still a convenient way to set defaults for Compose, and empty UI values leave
-those defaults in place. Restart the `pi` service after changing model settings.
+those defaults in place. Restart the `app` service after changing model
+settings; this restarts the Pi agent too.
 
 ## Conversation modes and speech providers
 
@@ -153,13 +155,13 @@ Runtime precedence in the Python app is environment variable, then TOML value,
 then built-in default. The device host is required. Secrets are environment
 variables, never TOML. In Compose, `/config/.env` supplies them at container
 start. The LLM URL and model are environment-only runtime settings (no
-TOML equivalent) so the Pi container can read the same file.
+TOML equivalent) so the Pi agent can read the same file.
 
 | Purpose | Environment variable | Default / notes |
 | --- | --- | --- |
 | ESPHome native API | `SATELLITE_HOST`, `SATELLITE_PORT`, `SATELLITE_NOISE_PSK`, `SATELLITE_PASSWORD` | Host required; port 6053; PSK or legacy password as configured on the device |
-| Pi agent (app side) | `PI_AGENT_URL` | `http://127.0.0.1:8091`; Compose sets `http://pi:8091` |
-| Pi agent (service side) | `PI_HOST`, `PI_PORT`, `PI_SESSION_DIR`, `PI_WORKSPACE`, `ENV_FILE`, `PI_CODING_AGENT_DIR` | `127.0.0.1`, `8091`, `./sessions`, app cwd, unset, unset |
+| Pi agent (app side) | `PI_AGENT_URL` | `http://127.0.0.1:8091` |
+| Pi agent (runtime side) | `PI_HOST`, `PI_PORT`, `PI_SESSION_DIR`, `PI_WORKSPACE`, `ENV_FILE`, `PI_CODING_AGENT_DIR` | `127.0.0.1`, `8091`, `./sessions` (Compose: `/data/sessions`), app cwd (Compose: `/data`), unset, unset (Compose: `/config/pi-agent`) |
 | LLM | `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` | URL and model required for the service; key is secret |
 | Pi reply | `PI_REPLY_LANGUAGE`, `PI_SYSTEM_PROMPT` | `el`, built-in prompt |
 | Web search | `TAVILY_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_SEARCH_URL`, `SEARXNG_URL` | Tavily wins, then Brave, then keyless SearXNG if configured |
@@ -199,9 +201,8 @@ secrets into it. The Pi service needs a Node runtime with `node:sqlite`.
 ## Project name
 
 The canonical distribution name is `ha-pi-voice-satellite` (display name
-"HA Pi Voice Satellite"). The checkout directory may still be named
-`hermes-voice-satellite`; that is only a local path, not a package or service
-name.
+"HA Pi Voice Satellite"). The checkout directory name is local only, not a
+package or service name.
 
 ## Firmware and hardware
 
@@ -233,12 +234,11 @@ test on hardware.
 - Check provider URLs from inside the container or process network namespace;
   host loopback inside a container is not the Docker host.
 - Verify Piper has the selected voice and that the LLM endpoint accepts
-  `LLM_API_KEY`; check `docker compose ... logs pi` for model errors.
+  `LLM_API_KEY`; check `docker compose ... logs app` for model errors.
 - If audio capture cuts off too soon, tune `SILENCE_SECONDS` and
   `SPEECH_THRESHOLD`. Check `OUTPUT_SAMPLE_RATE` against the speaker chain.
-- Review `docker compose -f deploy/docker-compose.yml logs -f app` and `... logs
-  -f pi` for service errors. Never share credentials in logs or support
-  requests.
+- Review `docker compose -f deploy/docker-compose.yml logs -f app` for service
+  errors. Never share credentials in logs or support requests.
 
 See `INSTALL.md` for step-by-step deployment notes and `firmware/README.md` for
 firmware background; where older instructions differ, use the validation

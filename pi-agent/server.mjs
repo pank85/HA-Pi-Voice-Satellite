@@ -42,7 +42,7 @@ export function createAgentServer(conversation) {
 export function mergeRuntimeEnv(env, text) {
   const merged = { ...env };
   for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?((?:PI|LLM)_[A-Z0-9_]+)\s*=(.*)$/.exec(line);
+    const match = /^\s*(?:export\s+)?((?:PI|LLM)_[A-Z0-9_]+|HASS_URL|HASS_TOKEN)\s*=(.*)$/.exec(line);
     if (!match) continue;
     let value = match[2].trim();
     if (value.startsWith('"') && value.endsWith('"')) {
