@@ -51,7 +51,9 @@ Published images are available on Docker Hub as
 unless you pull it first.
 
 For an AI-assisted or step-by-step bring-up, follow
-`docs/prompts/container.md`.
+`docs/prompts/container.md`. Minimal and advanced Compose installs (online
+speech, or local whisper/piper) plus an LLM installation prompt live in
+`install/`.
 
 The Compose stack runs one `app` container:
 

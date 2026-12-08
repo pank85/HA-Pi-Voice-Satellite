@@ -1,0 +1,51 @@
+name: ha-pi-voice-satellite
+
+# Minimal install: the app container only.
+# Speech comes from STT_URI/TTS_URI in .env: an OpenAI-compatible HTTP
+# endpoint, or Wyoming whisper/piper running on the Docker host.
+#
+#   cd install
+#   cp env.minimal.example .env
+#   chmod 600 .env
+#   # edit .env, then:
+#   docker compose -f docker-compose.minimal.yml up -d
+#
+# Open http://127.0.0.1:8080/ on the Docker host.
+
+services:
+  app:
+    image: pank85/ha-pi-voice-satellite:latest
+    env_file:
+      - .env
+    environment:
+      CONFIG_PATH: /config/satellite.toml
+      ENV_FILE: /config/.env
+      LOG_FILE: /config/satellite.log
+      STATUS_FILE: /config/status.json
+      PIPER_VOICES_DIR: /piper-data
+      PI_AGENT_URL: http://127.0.0.1:8091
+      PI_HOST: 127.0.0.1
+      PI_PORT: "8091"
+      PI_SESSION_DIR: /data/sessions
+      PI_WORKSPACE: /data
+      PI_CODING_AGENT_DIR: /config/pi-agent
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${UI_PORT:-8080}:8080"
+    volumes:
+      - config:/config
+      - piper-data:/piper-data
+      - pi-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/', timeout=3); u.urlopen('http://127.0.0.1:8091/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  config:
+  piper-data:
+  pi-data:

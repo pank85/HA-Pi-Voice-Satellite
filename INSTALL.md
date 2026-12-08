@@ -4,6 +4,11 @@ This project is a self-contained ESPHome voice satellite with an embedded Pi
 conversation agent. Follow the steps in order and verify each one. Never print
 secrets (API keys, PSK, passwords) into logs or chat.
 
+For an AI-assisted install, paste `install/INSTALL_PROMPT.md` into an LLM with
+repository access. `install/` also has a minimal Compose file (app only, speech
+from online credentials or host Wyoming services) and an advanced one (app plus
+local faster-whisper and Piper), each with an environment template.
+
 ## 0. Understand the goal
 
 The stack bridges an ESPHome voice satellite (Home Assistant Voice Preview

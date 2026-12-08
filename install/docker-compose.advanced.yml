@@ -1,0 +1,89 @@
+name: ha-pi-voice-satellite
+
+# Advanced install: the app plus local, free speech services.
+# - faster-whisper (Wyoming STT) on port 10300
+# - Piper (Wyoming TTS) on port 10200
+# The app shares the piper-data volume so voices downloaded from the UI are
+# visible to the Piper container. Models are downloaded on first use.
+#
+#   cd install
+#   cp env.advanced.example .env
+#   chmod 600 .env
+#   # edit .env, then:
+#   docker compose -f docker-compose.advanced.yml up -d --build
+#
+# Open http://127.0.0.1:8080/ on the Docker host.
+
+services:
+  app:
+    image: pank85/ha-pi-voice-satellite:latest
+    env_file:
+      - .env
+    environment:
+      CONFIG_PATH: /config/satellite.toml
+      ENV_FILE: /config/.env
+      LOG_FILE: /config/satellite.log
+      STATUS_FILE: /config/status.json
+      PIPER_VOICES_DIR: /piper-data
+      PI_AGENT_URL: http://127.0.0.1:8091
+      PI_HOST: 127.0.0.1
+      PI_PORT: "8091"
+      PI_SESSION_DIR: /data/sessions
+      PI_WORKSPACE: /data
+      PI_CODING_AGENT_DIR: /config/pi-agent
+      # Local speech services. UI-saved values in /config/.env override these.
+      STT_URI: tcp://whisper:10300
+      TTS_URI: tcp://piper:10200
+      PIPER_URI: tcp://piper:10200
+      PIPER_PREVIEW_URI: tcp://piper:10200
+      PIPER_VOICE: ${TTS_VOICE:-el_GR-rapunzelina-medium}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - whisper
+      - piper
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${UI_PORT:-8080}:8080"
+      - "127.0.0.1:${PIPER_HTTP_PORT:-8093}:8093"
+    volumes:
+      - config:/config
+      - piper-data:/piper-data
+      - pi-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/', timeout=3); u.urlopen('http://127.0.0.1:8091/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  whisper:
+    build:
+      context: ../deploy/faster-whisper
+    command:
+      - --uri
+      - tcp://0.0.0.0:10300
+      - --model
+      - ${WHISPER_MODEL:-small}
+      - --language
+      - ${STT_LANGUAGE:-el}
+      - --data-dir
+      - /data
+    volumes:
+      - whisper-data:/data
+    restart: unless-stopped
+
+  piper:
+    image: rhasspy/wyoming-piper:latest
+    command:
+      - --voice
+      - ${TTS_VOICE:-el_GR-rapunzelina-medium}
+    volumes:
+      - piper-data:/data
+    restart: unless-stopped
+
+volumes:
+  config:
+  piper-data:
+  pi-data:
+  whisper-data:
