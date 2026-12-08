@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import os
@@ -20,10 +21,11 @@ from urllib.parse import quote, urlsplit
 import httpx
 import uvicorn
 from fastapi import FastAPI, Form, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
+from . import firmware_ota
 from .config import (
     RUNTIME_ENV_KEYS,
     SUPPORTED_SAMPLE_RATES,
@@ -442,10 +444,22 @@ def create_app(
     device_list: Callable | None = None,
     device_set: Callable | None = None,
     restart_service: Callable[[], str | None] | None = None,
+    firmware_path: str | Path | None = None,
+    backup_dir: str | Path | None = None,
+    ota_flash: Callable[[str, Path], firmware_ota.FlashResult] | None = None,
 ) -> FastAPI:
     """Create the FastAPI web UI application."""
     config_file = Path(config_path)
     env_file = Path(env_path)
+    resolved_firmware_path = (
+        Path(firmware_path)
+        if firmware_path is not None
+        else Path(os.environ.get("FIRMWARE_IMAGE", firmware_ota.DEFAULT_FIRMWARE_PATH))
+    )
+    resolved_backup_dir = (
+        Path(backup_dir) if backup_dir is not None else config_file.parent / "backups"
+    )
+    flash_image = ota_flash or firmware_ota.flash_firmware
     resolved_log_path = Path(log_path) if log_path is not None else None
     resolved_status_path = Path(status_path) if status_path is not None else None
     if piper_voices_dir is not None:
@@ -492,7 +506,8 @@ def create_app(
     async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
         if request.method == "POST" and request.url.path in {
             "/settings", "/settings/device", "/settings/voice", "/settings/general",
-            "/settings/home-assistant", "/settings/advanced", "/ha/refresh", "/restart"
+            "/settings/home-assistant", "/settings/advanced", "/ha/refresh", "/restart",
+            "/device/flash/prepare", "/device/flash"
         } and _cross_origin(request):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
         return await call_next(request)
@@ -796,7 +811,10 @@ def create_app(
 
     async def _render_device(request: Request, *, values: Mapping[str, Mapping[str, Any]],
                              saved: bool = False, error: str | None = None,
-                             status_code: int = 200, status: str = "") -> Response:
+                             status_code: int = 200, status: str = "",
+                             flash_backup: str = "", flash_status: str = "",
+                             flash_status_error: bool = False,
+                             flash_ready: bool = False) -> Response:
         try:
             controls = await (device_list or list_device_controls)(_device_settings())
         except Exception:
@@ -808,16 +826,115 @@ def create_app(
             request, "device.html",
             {"active_page": "satellite", "controls": controls_page["items"], "controls_page": controls_page,
              "values": values, "secret_status": _secret_status(), "saved": saved, "error": error,
+             "firmware": firmware_ota.firmware_info(resolved_firmware_path),
+             "flash_backup": flash_backup, "flash_status": flash_status,
+             "flash_status_error": flash_status_error, "flash_ready": flash_ready,
              "status": {"sent": "Command submitted.", "failed": "Unable to submit the command."}.get(status)},
             status_code=status_code, headers=_NO_STORE_HEADERS,
         )
 
     @app.get("/device", response_class=HTMLResponse)
-    async def device_page(request: Request, status: str = "", saved: bool = False) -> Response:
+    async def device_page(request: Request, status: str = "", saved: bool = False,
+                          flash: str = "", backup: str = "") -> Response:
         values, error = _load_values_for_view(config_file)
-        return await _render_device(request, values=values, saved=saved, error=error, status=status)
+        if backup and not (
+            firmware_ota.BACKUP_NAME_RE.fullmatch(backup)
+            and (resolved_backup_dir / backup).is_file()
+        ):
+            backup = ""
+        flash_status, flash_status_error = {
+            "ok": ("Firmware uploaded. The device is rebooting; verify the satellite connection.", False),
+            "failed": ("The firmware upload failed. Check the device address and the container logs.", True),
+        }.get(flash, ("", False))
+        return await _render_device(
+            request, values=values, saved=saved, error=error, status=status,
+            flash_backup=backup, flash_status=flash_status,
+            flash_status_error=flash_status_error, flash_ready=bool(backup) and flash == "failed",
+        )
 
-    @app.post("/device/{key}")
+    @app.post("/device/flash/prepare")
+    async def prepare_flash(request: Request, confirm_host: str = Form("")) -> Response:
+        values, load_error = _load_values_for_view(config_file)
+        try:
+            host = _device_settings().satellite_host
+        except Exception:
+            return await _render_device(
+                request, values=values, error="Device settings are unavailable.", status_code=422
+            )
+        if confirm_host.strip() != host:
+            return await _render_device(
+                request, values=values,
+                error="Type the satellite host exactly to confirm the backup.", status_code=422
+            )
+        if firmware_ota.firmware_info(resolved_firmware_path) is None:
+            return await _render_device(
+                request, values=values,
+                error="No firmware image is bundled in this container.", status_code=422
+            )
+        try:
+            backup = await asyncio.to_thread(
+                firmware_ota.create_pre_flash_backup,
+                config_file.parent, resolved_backup_dir, resolved_firmware_path,
+                device_host=host,
+            )
+        except OSError as exc:
+            return await _render_device(
+                request, values=values,
+                error=f"Could not create the pre-flash backup: {exc}", status_code=500
+            )
+        return await _render_device(
+            request, values=values, error=load_error,
+            flash_backup=backup.name, flash_ready=True,
+            flash_status="Backup created. Download and keep it, then confirm the flash.",
+        )
+
+    @app.post("/device/flash")
+    async def confirm_flash(request: Request, backup: str = Form("", max_length=120),
+                            confirm_host: str = Form("")) -> Response:
+        values, load_error = _load_values_for_view(config_file)
+        try:
+            host = _device_settings().satellite_host
+        except Exception:
+            return await _render_device(
+                request, values=values, error="Device settings are unavailable.", status_code=422
+            )
+        if confirm_host.strip() != host:
+            return await _render_device(
+                request, values=values, flash_backup=backup,
+                error="Type the satellite host exactly to confirm the flash.", status_code=422
+            )
+        if not firmware_ota.BACKUP_NAME_RE.fullmatch(backup) or not (
+            resolved_backup_dir / backup
+        ).is_file():
+            return await _render_device(
+                request, values=values,
+                error="The pre-flash backup was not found. Create and download it first.",
+                status_code=422,
+            )
+        result = await asyncio.to_thread(flash_image, host, resolved_firmware_path)
+        if not result.ok:
+            return await _render_device(
+                request, values=values, error=result.message, status_code=502,
+                flash_backup=backup, flash_ready=True,
+            )
+        return RedirectResponse(
+            url=f"/device?flash=ok&backup={quote(backup)}",
+            status_code=303,
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.get("/device/flash/backup/{name}")
+    async def download_flash_backup(name: str) -> Response:
+        if not firmware_ota.BACKUP_NAME_RE.fullmatch(name):
+            return Response(status_code=404, headers=_NO_STORE_HEADERS)
+        path = resolved_backup_dir / name
+        if not path.is_file():
+            return Response(status_code=404, headers=_NO_STORE_HEADERS)
+        return FileResponse(
+            path, media_type="application/zip", filename=name, headers=_NO_STORE_HEADERS
+        )
+
+    @app.post("/device/{key:int}")
     async def device_change(request: Request, key: int, action: str = Form(""), value: str = Form(""), page: int = Form(1, ge=1)) -> Response:
         origin = request.headers.get("origin")
         if request.headers.get("sec-fetch-site") == "cross-site" or (origin and (urlsplit(origin).scheme, urlsplit(origin).netloc) != (request.url.scheme, request.url.netloc)):

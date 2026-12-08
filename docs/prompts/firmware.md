@@ -27,6 +27,9 @@ device; never route audio through Home Assistant.
   artifact. State the device address or serial port in the confirmation.
 - Prefer OTA. Use USB only for the first flash or recovery, and confirm that the
   device is the Voice PE before writing.
+- Before any OTA flash, create a pre-flash backup and hand the archive to the
+  human to keep. If no backup can be produced, do not flash. We are not
+  responsible for a bricked or misconfigured device.
 - Do not run `esphome clean`, erase the flash, or overwrite `secrets.yaml`
   without confirmation.
 - Do not weaken `api`, `ota`, `voice_assistant` or the microphone/speaker
@@ -116,6 +119,27 @@ device; never route audio through Home Assistant.
    `esphome run` compiles if needed, uploads, then tails logs. Ctrl-C stops the
    log tail; the upload has already finished. Stop immediately if the device
    model, port or address does not match what the human confirmed.
+
+   OTA from the container UI (bundled image):
+
+   1. Stage the compiled image: copy
+      `firmware/.esphome/build/home-assistant-voice/build/firmware.ota.bin` to
+      `deploy/firmware/firmware.ota.bin`. This file is gitignored and must
+      never be committed: it can embed the API key and Wi-Fi credentials.
+   2. Rebuild/restart the app container. ESPHome is installed in
+      `/opt/esphome`; the image is served at `/app/firmware/firmware.ota.bin`.
+   3. Open the Device page, type the satellite host, and click
+      **Prepare backup**. The app writes a `0600` zip under
+      `/config/backups/pre-flash-<UTC>.zip` containing `/config`, the firmware
+      image and `MANIFEST.txt`.
+   4. Download the backup and keep it. Only then confirm the flash with the
+      same typed host. The UI shows the disclaimer that we are not responsible
+      for a bricked device.
+
+   The backup is a configuration copy, not a read-back of the running
+   firmware: OTA cannot read firmware back. A full image dump requires USB and
+   `esptool read_flash`. The archive may contain `/config/.env` secrets, so
+   store it privately.
 
 6. **Verify the satellite is usable by the service**
 

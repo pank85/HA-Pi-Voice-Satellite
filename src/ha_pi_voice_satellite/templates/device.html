@@ -37,6 +37,41 @@
       </div>
     </section>
 <div class="actions"><span class="hint">Leave secret fields blank to keep existing values.</span><button type="submit">Save satellite settings</button></div></form>
+<section class="card" id="firmware">
+  <h2>Firmware</h2>
+  {% if firmware %}
+    <p>Bundled image: <strong>{{ firmware.name }}</strong> · {{ '%.2f'|format(firmware.size / 1048576) }} MB · built {{ firmware.modified.strftime('%Y-%m-%d %H:%M UTC') }} · SHA-256 <code>{{ firmware.sha256[:12] }}…</code></p>
+  {% else %}
+    <p class="hint">No firmware image is bundled in this container. Stage one in <code>deploy/firmware/</code> and rebuild.</p>
+  {% endif %}
+  <div class="alert alert-warn">Flashing replaces the device firmware. We are not responsible for a bricked or misconfigured device. Always download and keep the backup first. ESPHome OTA cannot read the current firmware back; for a full device dump use USB and esptool.</div>
+  {% if flash_status %}<div class="alert {{ 'alert-err' if flash_status_error else 'alert-ok' }}" role="status">{{ flash_status }}</div>{% endif %}
+  {% if flash_backup %}
+    <div class="alert alert-ok">Backup: <a href="/device/flash/backup/{{ flash_backup }}" download>{{ flash_backup }}</a> — download it now and keep it before flashing.</div>
+  {% endif %}
+  {% if firmware %}
+    {% if not flash_ready %}
+      <form action="/device/flash/prepare" method="post" autocomplete="off">
+        <div class="field">
+          <label for="flash-prepare-host">Type the satellite host to create a backup</label>
+          <input id="flash-prepare-host" name="confirm_host" type="text" required placeholder="{{ values.satellite.host }}">
+          <p class="hint">Nothing is flashed yet. This only creates the downloadable pre-flash backup.</p>
+        </div>
+        <div class="actions"><button type="submit" class="button-secondary">Prepare backup</button></div>
+      </form>
+    {% else %}
+      <form action="/device/flash" method="post" autocomplete="off"
+            onsubmit="return confirm('Flash {{ firmware.name }} to {{ values.satellite.host }}? The device will reboot and may be unreachable briefly.');">
+        <input type="hidden" name="backup" value="{{ flash_backup }}">
+        <div class="field">
+          <label for="flash-confirm-host">Type the satellite host again to flash</label>
+          <input id="flash-confirm-host" name="confirm_host" type="text" required placeholder="{{ values.satellite.host }}">
+        </div>
+        <div class="actions"><button type="submit">Flash firmware</button></div>
+      </form>
+    {% endif %}
+  {% endif %}
+</section>
 <div class="card" id="page">
   <h2>Device options</h2>
   {% if status %}<div class="alert alert-ok" role="status">{{ status }}</div>{% endif %}
