@@ -130,6 +130,52 @@
       background: var(--accent-soft);
       box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.35);
     }
+    .nav-menu { position: relative; }
+    .nav-menu > summary {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-height: 44px;
+      padding: 0.45rem 0.8rem;
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      font-weight: 650;
+      cursor: pointer;
+      list-style: none;
+      transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .nav-menu > summary::-webkit-details-marker { display: none; }
+    .nav-menu > summary::after {
+      content: "▾";
+      font-size: 0.7rem;
+      line-height: 1;
+    }
+    .nav-menu > summary:hover,
+    .nav-menu[open] > summary,
+    .nav-menu.active > summary {
+      color: var(--text);
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.35);
+    }
+    .nav-submenu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 0.4rem);
+      z-index: 30;
+      display: grid;
+      min-width: 12rem;
+      padding: 0.4rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--panel-strong);
+      box-shadow: var(--shadow);
+    }
+    .nav-submenu a {
+      min-height: 40px;
+      border-radius: var(--radius-sm);
+      white-space: nowrap;
+    }
 
     main { width: 100%; max-width: 1040px; margin: 2rem auto; padding: 0 1.25rem 3rem; }
     h1 { margin: 0 0 0.35rem; font-size: clamp(1.45rem, 2.4vw, 1.9rem); line-height: 1.2; letter-spacing: -0.03em; }
@@ -593,8 +639,10 @@
     }
     @media (max-width: 820px) {
       header { align-items: flex-start; flex-direction: column; }
-      nav { width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 0.15rem; }
+      nav { width: 100%; overflow: visible; flex-wrap: wrap; padding-bottom: 0.15rem; }
       nav a { flex: 0 0 auto; }
+      .nav-menu { position: static; }
+      .nav-submenu { position: static; margin-top: 0.3rem; box-shadow: none; }
     }
     @media (max-width: 600px) {
       header { padding: 0.8rem 1rem; }
@@ -615,13 +663,19 @@
   <header>
     <h1>HA Pi Voice Satellite</h1>
     <nav aria-label="Main navigation">
-      <a href="/status" class="{% if active_page == 'status' %}active{% endif %}" {% if active_page == 'status' %}aria-current="page"{% endif %}>Status</a>
-      <a href="/logs" class="{% if active_page == 'logs' %}active{% endif %}" {% if active_page == 'logs' %}aria-current="page"{% endif %}>Logs</a>
-      <a href="/" class="{% if active_page == 'conversation' %}active{% endif %}" {% if active_page == 'conversation' %}aria-current="page"{% endif %}>Conversation</a>
-      <a href="/voices" class="{% if active_page == 'speech' %}active{% endif %}" {% if active_page == 'speech' %}aria-current="page"{% endif %}>Speech</a>
-      <a href="/device" class="{% if active_page == 'satellite' %}active{% endif %}" {% if active_page == 'satellite' %}aria-current="page"{% endif %}>Satellite</a>
-      <a href="/home-assistant" class="{% if active_page == 'home-assistant' %}active{% endif %}" {% if active_page == 'home-assistant' %}aria-current="page"{% endif %}>Home Assistant</a>
-      <a href="/advanced" class="{% if active_page == 'advanced' %}active{% endif %}" {% if active_page == 'advanced' %}aria-current="page"{% endif %}>Advanced</a>
+      <a href="/status" class="{% if active_page == 'status' %}active{% endif %}" {% if active_page == 'status' %}aria-current="page"{% endif %}>Main</a>
+      {% set settings_pages = ['conversation', 'speech', 'satellite', 'home-assistant', 'advanced', 'logs'] %}
+      <details class="nav-menu{% if active_page in settings_pages %} active{% endif %}">
+        <summary>Settings</summary>
+        <div class="nav-submenu">
+          <a href="/" class="{% if active_page == 'conversation' %}active{% endif %}" {% if active_page == 'conversation' %}aria-current="page"{% endif %}>Conversation</a>
+          <a href="/voices" class="{% if active_page == 'speech' %}active{% endif %}" {% if active_page == 'speech' %}aria-current="page"{% endif %}>Speech</a>
+          <a href="/device" class="{% if active_page == 'satellite' %}active{% endif %}" {% if active_page == 'satellite' %}aria-current="page"{% endif %}>Satellite</a>
+          <a href="/home-assistant" class="{% if active_page == 'home-assistant' %}active{% endif %}" {% if active_page == 'home-assistant' %}aria-current="page"{% endif %}>Home Assistant</a>
+          <a href="/advanced" class="{% if active_page == 'advanced' %}active{% endif %}" {% if active_page == 'advanced' %}aria-current="page"{% endif %}>Advanced</a>
+          <a href="/logs" class="{% if active_page == 'logs' %}active{% endif %}" {% if active_page == 'logs' %}aria-current="page"{% endif %}>Logs</a>
+        </div>
+      </details>
     </nav>
   </header>
   <main id="main">

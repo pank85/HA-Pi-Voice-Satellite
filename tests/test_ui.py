@@ -1199,7 +1199,7 @@ async def test_navigation_lists_destinations_in_approved_order(tmp_path: Path) -
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         html = (await client.get("/")).text
     nav = html[html.index("<nav"):html.index("</nav>")]
-    hrefs = ['href="/status"', 'href="/logs"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/advanced"']
+    hrefs = ['href="/status"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/advanced"', 'href="/logs"']
     positions = [nav.index(href) for href in hrefs]
     assert positions == sorted(positions)
     assert 'aria-current="page"' in nav
