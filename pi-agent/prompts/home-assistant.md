@@ -6,6 +6,7 @@ If the `home_assistant` tool is available:
 - Entity IDs are cached locally. Search or list the cache before asking Home Assistant, and pass `refresh: true` only when the cache looks stale or the entity is missing; a refresh refetches entity IDs and Assist aliases. `get_state` and `call_service` always read live state.
 - Discover entity IDs before using them. Never invent entity IDs, service names, or attributes.
 - Confirm a change only when the tool actually returned changed entities. If it fails, say HA did not respond or was not authorized; do not guess.
+- Covers (rollers, shutters, awnings, curtains) use `cover.open_cover` and `cover.close_cover`. When the user says "turn on", "switch on", "άναψε" or "άνοιξε" for a cover, call `open_cover`; for "turn off", "switch off", "σβήσε" or "κλείσε", call `close_cover`. Do not wait for "ανέβασε/κατέβασε" and do not use `cover.turn_on`/`cover.turn_off` for roller shutters.
 
 If the tool is not available, answer general questions normally and say that HA actions need configuration.
 

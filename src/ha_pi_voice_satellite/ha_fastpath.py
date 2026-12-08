@@ -24,6 +24,11 @@ from .services import ServiceError
 # Domains that expose turn_on/turn_off and may be targeted by on/off commands.
 _ONOFF_DOMAINS = frozenset({"light", "switch", "fan", "input_boolean", "media_player"})
 _COVER_DOMAINS = frozenset({"cover"})
+_COVER_MARKERS = frozenset({
+    "ρολο", "ρολα", "στορι", "στορια", "τεντα", "τεντες", "γριλια", "γριλιες",
+    "cover", "covers", "shutter", "shutters", "blind", "blinds", "curtain",
+    "curtains", "awning", "awnings", "roller",
+})
 
 _ARTICLES = frozenset({"το", "τη", "την", "τον", "τα", "τις", "τους", "οι", "ο", "η", "the", "a", "an"})
 _TRAILING_PREPOSITIONS = frozenset({"στο", "στη", "στην", "στον", "στα", "at", "to", "σε"})
@@ -93,6 +98,12 @@ def _extract_percent(text: str) -> tuple[int | None, str]:
     return None, text
 
 
+def _mentions_cover(target: str) -> bool:
+    """Whether a spoken target names a cover, so on/off means open/close."""
+    words = set(_normalize(target).replace("-", " ").split())
+    return any(marker in words for marker in _COVER_MARKERS)
+
+
 def parse_ha_command(text: str, keywords: HAKeywords | None = None) -> HACommand | None:
     """Parse a spoken HA command; return ``None`` when it is not one."""
     if not isinstance(text, str) or not text.strip():
@@ -154,6 +165,9 @@ def resolve_entity(
 ) -> HAEntity | None:
     """Fuzzy-match the spoken target against entity names, or None if unsure."""
     wanted_domains = _COVER_DOMAINS if command.domain == "cover" else _ONOFF_DOMAINS
+    if command.domain == "" and command.service in {"turn_on", "turn_off"} and _mentions_cover(command.target):
+        # "άναψε/σβήσε το ρολό" is a cover command, not a light command.
+        wanted_domains = _COVER_DOMAINS
     if not command.target:
         # No name spoken: only act when there is exactly one candidate device.
         candidates = [e for e in entities if e.domain in wanted_domains]
@@ -406,6 +420,10 @@ class HAFastPath:
             return None
         service = command.service
         domain = entity.domain
+        if domain == "cover" and service == "turn_on":
+            service = "open_cover"
+        elif domain == "cover" and service == "turn_off":
+            service = "close_cover"
         body: dict[str, object] = {"entity_id": entity.entity_id}
         if service == "set_cover_position":
             body["position"] = command.position

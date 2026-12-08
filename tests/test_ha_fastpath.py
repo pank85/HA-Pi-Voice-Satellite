@@ -78,10 +78,30 @@ def test_resolve_entity_ambiguous_returns_none():
     assert resolve_entity(command, entities) is None
 
 
-def test_resolve_entity_wrong_domain_returns_none():
+def test_resolve_entity_cover_matches_onoff_command():
     entities = [HAEntity("cover.rolo", "Ρολό σαλονιού", "cover")]
     command = HACommand("", "turn_on", "ρολό σαλονιού")
-    assert resolve_entity(command, entities) is None
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "cover.rolo"
+
+
+def test_resolve_entity_english_onoff_cover():
+    entities = [HAEntity("cover.office", "Office Shutter", "cover")]
+    command = HACommand("", "turn_on", "office shutter")
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "cover.office"
+
+
+def test_resolve_entity_plain_onoff_still_matches_lights():
+    entities = [HAEntity("light.salon", "Φως σαλονιού", "light"), HAEntity("cover.rolo", "Ρολό σαλονιού", "cover")]
+    command = HACommand("", "turn_on", "φως σαλονιου")
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "light.salon"
+
+
+def test_resolve_entity_no_target_ignores_covers_for_onoff():
+    entities = [HAEntity("cover.rolo", "Ρολό σαλονιού", "cover")]
+    assert resolve_entity(HACommand("", "turn_on", ""), entities) is None
 
 
 def test_resolve_entity_low_score_returns_none():
@@ -125,6 +145,24 @@ def test_distorted_names_remain_ambiguous():
     entities = [HAEntity("light.a", "Σποτ Βούδας", "light"), HAEntity("light.b", "Σποτ Βούδα", "light")]
     command = parse_ha_command("Σβήσε το σπονδ βούδα")
     assert resolve_entity(command, entities) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,service,reply", [
+    ("άναψε το ρολό σαλονιού", "open_cover", "Έτοιμο, άνοιξα το Ρολό σαλονιού."),
+    ("σβήσε το ρολό σαλονιού", "close_cover", "Έτοιμο, έκλεισα το Ρολό σαλονιού."),
+    ("άνοιξε το ρολό σαλονιού", "open_cover", "Έτοιμο, άνοιξα το Ρολό σαλονιού."),
+    ("κλείσε το ρολό σαλονιού", "close_cover", "Έτοιμο, έκλεισα το Ρολό σαλονιού."),
+])
+async def test_handle_onoff_words_open_and_close_cover(text, service, reply):
+    requests: list[httpx.Request] = []
+    async with _client(requests) as client:
+        result = await HAFastPath("http://ha.local:8123", "tok", http_client=client).handle(text)
+    assert result == reply
+    calls = [r for r in requests if r.url.path.startswith("/api/services/")]
+    assert len(calls) == 1
+    assert calls[0].url.path == f"/api/services/cover/{service}"
+    assert json.loads(calls[0].content)["entity_id"] == "cover.rolo_salon"
 
 
 @pytest.mark.asyncio
