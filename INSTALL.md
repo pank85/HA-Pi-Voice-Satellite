@@ -68,6 +68,13 @@ Docker volume. Services load settings at startup; saving in the UI does not
 restart them. Never put secrets into TOML, Git, logs, or chat. Existing config is
 not overwritten by the entrypoint on later starts.
 
+Pi CLI and agent state (`settings.json`, `models.json`, `auth.json` and
+`skills/`) is kept in `/config/pi-agent`. Compose mounts that directory from
+the `pi-config` volume by default, so provider logins, model settings and user
+skills survive container recreation. To keep it in a host directory instead,
+set `PI_CONFIG_DIR` in `.env` (the path must be writable by container UID
+10001). Back it up because `auth.json` may contain credentials.
+
 Host ports 8080 (UI), 8093 (Piper HTTP), 10300 (whisper) and 10200 (piper) are
 examples; bind them to loopback by default. The Pi agent listens on loopback
 inside the app container and is never published. From another machine use an

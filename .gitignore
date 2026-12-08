@@ -13,3 +13,4 @@ firmware/.esphome/
 satellite.toml
 ha_entities.json
 .claude/
+deploy/pi-config/

@@ -92,6 +92,12 @@ entrypoint loads that file at startup and passes the same environment to the Pi
 agent, which also reads `LLM_*` model settings and search keys from it. Protect
 the volume and its backups.
 
+Pi CLI state lives in `/config/pi-agent`: `settings.json`, `models.json`,
+provider logins in `auth.json`, and `skills/`. Compose mounts that directory
+from the `pi-config` volume (or from `PI_CONFIG_DIR` when set) so installed
+skills, provider logins and model choices survive container recreation. Back it
+up too; `auth.json` can contain credentials.
+
 ## Web UI
 
 - **Device** (`/device`): satellite connection settings, optional Home
