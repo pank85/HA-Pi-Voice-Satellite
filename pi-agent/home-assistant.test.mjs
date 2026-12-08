@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createHomeAssistant, runHomeAssistant } from './home-assistant.mjs';
 
 async function withServer(handler, run) {
@@ -28,6 +31,34 @@ async function withServer(handler, run) {
   }
 }
 
+async function withTempDir(run) {
+  const directory = mkdtempSync(join(tmpdir(), 'ha-cache-'));
+  try {
+    return await run(directory);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const STATES = [
+  { entity_id: 'light.kitchen', state: 'on', attributes: { friendly_name: 'Kitchen' } },
+  { entity_id: 'switch.pump', state: 'off', attributes: {} },
+  { entity_id: 'sensor.temperature', state: '21.5', attributes: { unit_of_measurement: '°C' } },
+];
+
+const CACHED = {
+  updated_at: 1700000000,
+  entities: [
+    { entity_id: 'light.kitchen', friendly_name: 'Kitchen', domain: 'light', aliases: ['counter light'] },
+    { entity_id: 'switch.pump', friendly_name: 'Pump', domain: 'switch', aliases: [] },
+  ],
+};
+
+function respondStates(res) {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(STATES));
+}
+
 test('requires both a valid URL and a token', () => {
   assert.equal(createHomeAssistant({}), null);
   assert.equal(createHomeAssistant({ HASS_URL: 'http://ha.local:8123' }), null);
@@ -36,22 +67,133 @@ test('requires both a valid URL and a token', () => {
 });
 
 test('lists entities for one domain with an authenticated request', async () => {
-  await withServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify([
-      { entity_id: 'light.kitchen', state: 'on', attributes: { friendly_name: 'Kitchen' } },
-      { entity_id: 'switch.pump', state: 'off', attributes: {} },
-      { entity_id: 'sensor.temperature', state: '21.5', attributes: { unit_of_measurement: '°C' } },
-    ]));
-  }, async (url, requests) => {
-    const client = createHomeAssistant({ HASS_URL: `${url}/`, HASS_TOKEN: 'secret' });
-    const text = await runHomeAssistant(client, { action: 'list_entities', domain: 'light' });
-    assert.match(text, /light\.kitchen: on \(Kitchen\)/);
-    assert.doesNotMatch(text, /switch\.pump/);
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, '/api/states');
-    assert.equal(requests[0].auth, 'Bearer secret');
+  await withTempDir(async (directory) => {
+    await withServer((req, res) => respondStates(res), async (url, requests) => {
+      const client = createHomeAssistant({
+        HASS_URL: `${url}/`,
+        HASS_TOKEN: 'secret',
+        HA_ENTITIES_CACHE: join(directory, 'ha_entities.json'),
+      });
+      const text = await runHomeAssistant(client, { action: 'list_entities', domain: 'light' });
+      assert.match(text, /light\.kitchen \(Kitchen\)/);
+      assert.doesNotMatch(text, /switch\.pump/);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].url, '/api/states');
+      assert.equal(requests[0].auth, 'Bearer secret');
+    });
   });
+});
+
+test('serves list_entities from the cache without calling Home Assistant', async () => {
+  await withTempDir(async (directory) => {
+    const cachePath = join(directory, 'ha_entities.json');
+    writeFileSync(cachePath, JSON.stringify(CACHED));
+    await withServer((req, res) => {
+      res.writeHead(500);
+      res.end();
+    }, async (url, requests) => {
+      const client = createHomeAssistant({ HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath });
+      const text = await runHomeAssistant(client, { action: 'list_entities', domain: 'light' });
+      assert.match(text, /light\.kitchen \(Kitchen\)/);
+      assert.doesNotMatch(text, /switch\.pump/);
+      assert.equal(requests.length, 0);
+    });
+  });
+});
+
+test('search matches entity ids, names and aliases case-insensitively', async () => {
+  await withTempDir(async (directory) => {
+    const cachePath = join(directory, 'ha_entities.json');
+    writeFileSync(cachePath, JSON.stringify(CACHED));
+    await withServer((req, res) => {
+      res.writeHead(500);
+      res.end();
+    }, async (url, requests) => {
+      const client = createHomeAssistant({ HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath });
+      const byAlias = await runHomeAssistant(client, { action: 'search_entities', query: 'COUNTER' });
+      assert.match(byAlias, /light\.kitchen/);
+      assert.doesNotMatch(byAlias, /switch\.pump/);
+      const byName = await runHomeAssistant(client, { action: 'search_entities', query: 'pump' });
+      assert.match(byName, /switch\.pump/);
+      const byEntityId = await runHomeAssistant(client, { action: 'search_entities', query: 'light.kit' });
+      assert.match(byEntityId, /light\.kitchen/);
+      assert.equal(await runHomeAssistant(client, { action: 'search_entities', query: 'missing' }), 'No matching entities');
+      assert.equal(requests.length, 0);
+    });
+  });
+});
+
+test('refresh fetches states and atomically rewrites the cache', async () => {
+  await withTempDir(async (directory) => {
+    const cachePath = join(directory, 'ha_entities.json');
+    writeFileSync(cachePath, JSON.stringify({
+      updated_at: 1,
+      entities: [{ entity_id: 'light.kitchen', friendly_name: 'Old name', domain: 'light', aliases: ['counter light'] }],
+    }));
+    await withServer((req, res) => respondStates(res), async (url, requests) => {
+      const client = createHomeAssistant({ HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath });
+      const text = await runHomeAssistant(client, { action: 'list_entities', refresh: true });
+      assert.match(text, /light\.kitchen \(Kitchen\)/);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].url, '/api/states');
+      const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+      assert.equal(typeof cache.updated_at, 'number');
+      assert.deepEqual(cache.entities.map((entity) => entity.entity_id).sort(),
+        ['light.kitchen', 'sensor.temperature', 'switch.pump']);
+      const kitchen = cache.entities.find((entity) => entity.entity_id === 'light.kitchen');
+      assert.deepEqual(kitchen, {
+        entity_id: 'light.kitchen',
+        friendly_name: 'Kitchen',
+        domain: 'light',
+        aliases: ['counter light'],
+      });
+      assert.equal(statSync(cachePath).mode & 0o777, 0o600);
+      assert.deepEqual(readdirSync(directory), ['ha_entities.json']);
+      // A search after the refresh reads the fresh cache without another request.
+      const searched = await runHomeAssistant(client, { action: 'search_entities', query: 'kitchen' });
+      assert.match(searched, /light\.kitchen/);
+      assert.equal(requests.length, 1);
+    });
+  });
+});
+
+test('falls back to Home Assistant when the cache is unreadable or empty', async () => {
+  await withTempDir(async (directory) => {
+    const cachePath = join(directory, 'ha_entities.json');
+    writeFileSync(cachePath, '{not json');
+    await withServer((req, res) => respondStates(res), async (url, requests) => {
+      const client = createHomeAssistant({ HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath });
+      const text = await runHomeAssistant(client, { action: 'list_entities' });
+      assert.match(text, /light\.kitchen/);
+      assert.equal(requests.length, 1);
+      assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).entities.length, 3);
+
+      writeFileSync(cachePath, JSON.stringify({ updated_at: 2, entities: [] }));
+      await runHomeAssistant(client, { action: 'list_entities' });
+      assert.equal(requests.length, 2);
+    });
+  });
+});
+
+test('derives the cache path from CONFIG_PATH when no override is set', async () => {
+  await withTempDir(async (directory) => {
+    await withServer((req, res) => respondStates(res), async (url) => {
+      const client = createHomeAssistant({
+        HASS_URL: url,
+        HASS_TOKEN: 'secret',
+        CONFIG_PATH: join(directory, 'satellite.toml'),
+      });
+      await runHomeAssistant(client, { action: 'list_entities' });
+      const cache = JSON.parse(readFileSync(join(directory, 'ha_entities.json'), 'utf8'));
+      assert.equal(cache.entities.length, 3);
+    });
+  });
+});
+
+test('rejects a missing or invalid search query', async () => {
+  assert.equal(await runHomeAssistant(null, { action: 'search_entities' }), 'Invalid query');
+  assert.equal(await runHomeAssistant(null, { action: 'search_entities', query: '   ' }), 'Invalid query');
+  assert.equal(await runHomeAssistant(null, { action: 'search_entities', query: 42 }), 'Invalid query');
 });
 
 test('rejects malformed entity and service arguments without a request', async () => {

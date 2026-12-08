@@ -124,6 +124,17 @@ Home Assistant in the audio or conversation loop.
   `docker compose up -d whisper >/dev/null 2>&1; echo up=$?`, then poll
   `docker logs --tail 3 whisper` for `Ready`.
 
+## Home Assistant entity cache
+- Shared cache file: `ha_entities.json` next to `satellite.toml`
+  (`dirname(CONFIG_PATH)/ha_entities.json`, i.e. `/config/ha_entities.json` in
+  the container); `HA_ENTITIES_CACHE` overrides the path.
+- The satellite and the Pi agent both read it: `entity_id`, `friendly_name`,
+  `domain` and Assist aliases. The agent's `home_assistant` tool serves
+  `list_entities`/`search_entities` from it first and calls HA only when the
+  cache is missing/empty/unreadable or `refresh: true` is passed; a refresh
+  rewrites it atomically. Search by name or alias there before
+  `get_state`/`call_service`, which stay live.
+
 ## Measuring latency
 Feed piper output back into whisper, then the chat client, timing each stage.
 On a 4-core CPU with no GPU: faster-whisper `small` ~2.7 s per short phrase,

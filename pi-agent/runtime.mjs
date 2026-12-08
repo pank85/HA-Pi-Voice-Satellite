@@ -76,14 +76,16 @@ export async function openConversation({
           pi.registerTool({
             name: 'home_assistant',
             label: 'Home Assistant',
-            description: 'Inspect and control Home Assistant. Use config to identify the installation, list_entities to discover entity IDs (optionally per domain), get_state for one entity, and call_service to run a service such as light.turn_on. Credentials are supplied by the deployment; never ask for or print them.',
+            description: 'Inspect and control Home Assistant. Use config to identify the installation; list_entities and search_entities read the locally cached entity IDs (optionally per domain, or by name/alias) and only call HA when refresh is true; get_state reads live state for one entity; call_service runs a service such as light.turn_on. Credentials are supplied by the deployment; never ask for or print them.',
             parameters: {
               type: 'object',
               properties: {
-                action: { type: 'string', enum: ['config', 'list_entities', 'get_state', 'call_service'] },
+                action: { type: 'string', enum: ['config', 'list_entities', 'search_entities', 'get_state', 'call_service'] },
                 domain: { type: 'string', description: 'Entity domain for list_entities, or service domain for call_service' },
                 service: { type: 'string', description: 'Service name for call_service, e.g. turn_on' },
                 entity_id: { type: 'string', description: 'Target entity for get_state or call_service' },
+                query: { type: 'string', description: 'Search text for search_entities, matched against entity id, name and aliases' },
+                refresh: { type: 'boolean', description: 'Refetch entity IDs from Home Assistant and rewrite the local cache' },
                 data: { type: 'object', description: 'Extra service data for call_service' },
               },
               required: ['action'],
