@@ -1,4 +1,4 @@
-name: Hermes Voice Satellite CI
+name: HA Pi Voice Satellite CI
 
 on:
   push:

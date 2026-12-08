@@ -1,10 +1,11 @@
 # HA Pi Voice Satellite
 
-Self-contained voice satellite for ESPHome devices. The ESPHome native API
-carries microphone and speaker audio; local or hosted STT/TTS services do the
-speech conversion; and an embedded [Pi](https://github.com/earendil-works/pi)
-agent from the [Pi SDK](https://github.com/earendil-works/pi) handles the
-conversation. The Pi agent runs as a supervised child inside the same
+Self-contained voice satellite built on the
+[Home Assistant Voice Preview Edition (Voice PE)](https://www.home-assistant.io/voice-pe/)
+ESPHome device. The ESPHome native API carries microphone and speaker audio;
+local or hosted STT/TTS services do the speech conversion; and an embedded
+[Pi](https://github.com/earendil-works/pi) agent from the
+[Pi SDK](https://github.com/earendil-works/pi) handles the conversation. The Pi agent runs as a supervised child inside the same
 container and keeps a durable, append-only Pi session on disk, so
 conversation state survives restarts.
 
@@ -44,6 +45,9 @@ cp .env.example .env      # optional: Compose defaults and model credentials
 docker compose -f deploy/docker-compose.yml up -d --build
 docker compose -f deploy/docker-compose.yml logs -f app
 ```
+
+For an AI-assisted or step-by-step bring-up, follow
+`docs/prompts/container.md`.
 
 The Compose stack runs one `app` container:
 
@@ -90,7 +94,10 @@ the volume and its backups.
 - **Voice** (`/voices`): STT/TTS provider settings, installed and downloadable
   voices, and voice preview.
 - **Settings** (`/`): conversation mode, Pi agent URL, reply language, system
-  prompt, LLM URL/model/API key, web-search keys, audio and service
+  prompt, LLM URL/model/API key and web-search keys.
+- **Home Assistant** (`/home-assistant`): optional HA URL/token, HA-only mode
+  and the entity-cache refresh action.
+- **Advanced** (`/advanced`): audio, service and other low-level runtime
   settings.
 - **Status** (`/status`): service status, the shared conversation (with a
   "New conversation" reset that starts a fresh Pi session), and logs.
@@ -203,15 +210,16 @@ secrets into it. The Pi service needs a Node runtime with `node:sqlite`.
 ## Project name
 
 The canonical distribution name is `ha-pi-voice-satellite` (display name
-"HA Pi Voice Satellite"). The checkout directory name is local only, not a
-package or service name.
+"HA Pi Voice Satellite"); the GitHub repository is `HA-Pi-Voice-Satellite`.
+The checkout directory name is local only, not a package or service name.
 
 ## Firmware and hardware
 
 The ESPHome device must advertise `VOICE_ASSISTANT`, `API_AUDIO` and `SPEAKER`
 for the native client. The custom Voice PE configuration is
 `firmware/home-assistant-voice.yaml`; `firmware/README.md` describes its build
-environment and recovery. Stock firmware should not be assumed to expose a
+environment and recovery, and `docs/prompts/firmware.md` is the AI-assisted
+build/flash runbook. Stock firmware should not be assumed to expose a
 wake-word selector or the required speaker capability.
 
 The bundled custom firmware has no wake-word model selector: its phrase model is

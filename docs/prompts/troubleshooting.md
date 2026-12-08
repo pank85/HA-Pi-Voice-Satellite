@@ -9,7 +9,7 @@ Compose file and firmware documentation first. Do not edit files or restart
 services without explaining why and asking me first. Inspect container status,
 health and relevant sanitized logs; do not print environment variables, secret
 files or credentials. Verify the configured ESPHome native API connection,
-Wyoming STT/TTS connectivity, and the selected HA-only or Hermes path in that
+Wyoming STT/TTS connectivity, and the selected HA-only or embedded Pi agent path in that
 order. Remember that localhost inside a container is not the Docker host.
 
 Explain each finding and give me the smallest safe next check. Distinguish a
