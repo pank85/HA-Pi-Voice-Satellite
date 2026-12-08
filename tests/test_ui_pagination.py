@@ -21,15 +21,17 @@ async def test_device_pages_clamp_and_show_distinct_controls(tmp_path, monkeypat
     assert 'Page 3 of 3' in last.text
 
 
-async def test_status_pages_keep_lines_and_latest_by_default(tmp_path):
+async def test_logs_pages_keep_lines_and_latest_by_default(tmp_path):
     logs = [f'line-{i:03}' for i in range(50)]
     app = ui.create_app(config_path=tmp_path / 'config', env_path=tmp_path / 'env', log_provider=lambda limit: logs[-limit:])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-        latest = await client.get('/status?lines=50')
-        first = await client.get('/status?lines=50&log_page=1')
+        latest = await client.get('/logs?lines=50')
+        first = await client.get('/logs?lines=50&log_page=1')
+        status = await client.get('/status?lines=50')
     assert 'line-049' in latest.text and 'line-030' in latest.text and 'line-029' not in latest.text
     assert 'line-000' in first.text and 'line-049' not in first.text
     assert 'lines=50' in first.text
+    assert 'line-049' not in status.text and '<pre class="logs">' not in status.text
 
 
 async def test_voice_pages_are_independent(tmp_path, monkeypatch):

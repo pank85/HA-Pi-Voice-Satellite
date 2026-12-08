@@ -1217,22 +1217,38 @@ def create_app(
             status_path=resolved_status_path,
             log_lines=logs,
         )
-        logs_page = _page(logs, request, "log_page", size=20, latest=True)
         session_page = _page(session_turns, request, "session_page", size=20, latest=True)
         context = {
             "active_page": "status",
-            "logs_page": logs_page,
             "session_page": session_page,
             "state": state.value if state is not None else "UNKNOWN",
             "state_source": state_source,
             "valid_states": valid_states,
-            "logs": logs_page["items"],
             "session_turns": session_page["items"],
-            "line_limit": lines,
         }
         return templates.TemplateResponse(
             request,
             "status.html",
+            context,
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.get("/logs", response_class=HTMLResponse)
+    async def logs_page(
+        request: Request,
+        lines: int = Query(default=default_log_lines, ge=1, le=MAX_LOG_LINES),
+    ) -> Response:
+        logs = _get_logs(lines)
+        logs_pager = _page(logs, request, "log_page", size=20, latest=True)
+        context = {
+            "active_page": "logs",
+            "logs_page": logs_pager,
+            "logs": logs_pager["items"],
+            "line_limit": lines,
+        }
+        return templates.TemplateResponse(
+            request,
+            "logs.html",
             context,
             headers=_NO_STORE_HEADERS,
         )

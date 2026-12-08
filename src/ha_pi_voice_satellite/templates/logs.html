@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% from "_pagination.html" import pager %}
+{% block title %}Logs — HA Pi Voice Satellite{% endblock %}
+{% block content %}
+  <h1>Logs</h1><p class="hint">Recent service log lines.</p>
+  <section class="card" id="log_page">
+    <h2>Recent Logs (last {{ line_limit }} lines)</h2>
+    <form method="get" action="/logs" class="toolbar">
+      <label for="lines">Lines:</label>
+      <input id="lines" name="lines" type="number" min="1" max="500" value="{{ line_limit }}" class="input-compact">
+      <button type="submit" class="button-secondary">Refresh</button>
+    </form>
+    {% if logs %}
+      <pre class="logs">{% for line in logs %}{{ line }}
+{% endfor %}</pre>
+      {{ pager(logs_page, 'logs', 'log_page') }}
+    {% else %}
+      <p class="hint">No log lines available yet.</p>
+    {% endif %}
+  </section>
+{% endblock %}

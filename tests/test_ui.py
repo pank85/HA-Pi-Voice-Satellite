@@ -248,6 +248,7 @@ async def test_status_endpoints_report_satellite_state_enum_and_logs(
         base_url="http://testserver",
     ) as client:
         html_resp = await client.get("/status?lines=3")
+        logs_resp = await client.get("/logs?lines=3")
         api_resp = await client.get("/api/status?lines=3")
         health_resp = await client.get("/healthz")
 
@@ -256,11 +257,19 @@ async def test_status_endpoints_report_satellite_state_enum_and_logs(
 
     assert html_resp.status_code == 200
     assert state.value in html_resp.text
-    assert "line_10" in html_resp.text
-    assert "line_08" in html_resp.text
-    assert "line_01" not in html_resp.text
-    assert "line_07" not in html_resp.text
+    assert "Service State" in html_resp.text
+    assert "Conversation" in html_resp.text
+    assert '<pre class="logs">' not in html_resp.text
+    assert "line_10" not in html_resp.text
+    assert "line_08" not in html_resp.text
     assert '<button type="submit">restart' not in html_resp.text.lower()
+
+    assert logs_resp.status_code == 200
+    assert logs_resp.headers.get("cache-control") == "no-store"
+    assert "line_10" in logs_resp.text
+    assert "line_08" in logs_resp.text
+    assert "line_01" not in logs_resp.text
+    assert "line_07" not in logs_resp.text
 
     assert api_resp.status_code == 200
     payload = api_resp.json()
@@ -302,6 +311,48 @@ async def test_status_page_renders_session_prompt_and_response(tmp_path: Path) -
     assert "Είναι 18:30." in resp.text
     assert 'msg-user' in resp.text
     assert 'msg-assistant' in resp.text
+
+
+async def test_logs_page_renders_logs_with_active_nav_and_no_store(tmp_path: Path) -> None:
+    log_path = tmp_path / "satellite.log"
+    log_path.write_text(
+        "\n".join(json.dumps({"event": f"entry_{i:02d}"}) for i in range(1, 6)) + "\n",
+        encoding="utf-8",
+    )
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        log_path=log_path,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/logs?lines=2")
+
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    assert "entry_05" in resp.text
+    assert "entry_04" in resp.text
+    assert "entry_03" not in resp.text
+    assert '<a href="/logs" class="active" aria-current="page">Logs</a>' in resp.text
+
+
+async def test_logs_page_shows_empty_state(tmp_path: Path) -> None:
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        log_provider=lambda _limit: [],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/logs")
+
+    assert resp.status_code == 200
+    assert "No log lines available yet." in resp.text
+    assert '<pre class="logs">' not in resp.text
 
 
 def test_parse_session_turns_skips_noise_and_keeps_order() -> None:
@@ -1148,7 +1199,7 @@ async def test_navigation_lists_destinations_in_approved_order(tmp_path: Path) -
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         html = (await client.get("/")).text
     nav = html[html.index("<nav"):html.index("</nav>")]
-    hrefs = ['href="/status"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/advanced"']
+    hrefs = ['href="/status"', 'href="/logs"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/advanced"']
     positions = [nav.index(href) for href in hrefs]
     assert positions == sorted(positions)
     assert 'aria-current="page"' in nav
