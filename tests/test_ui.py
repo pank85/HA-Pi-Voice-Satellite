@@ -379,20 +379,40 @@ async def test_status_page_has_chat_terminal_view_switch(tmp_path: Path) -> None
 
     assert resp.status_code == 200
     html = resp.text
-    # Presentation only: the switch never adds a second conversation source.
     assert html.count('id="chat-transcript"') == 1
     assert 'id="chat-view-switch"' in html
     assert 'role="group" aria-label="Conversation view"' in html
     assert 'data-view="chat" aria-pressed="true"' in html
     assert 'data-view="terminal" aria-pressed="false"' in html
     assert 'aria-controls="chat-transcript"' in html
-    # Terminal-mode hooks: window chrome, mode class, prompt prefixes, persistence.
+    assert 'aria-controls="pi-terminal"' in html
+    # The terminal view is a real PTY-backed Pi CLI, not a styled transcript.
     assert '<div class="terminal-chrome" id="terminal-chrome" aria-hidden="true">' in html
-    assert '.chat-card.terminal-mode .terminal-chrome' in html
-    assert 'you@satellite:~$' in html
-    assert 'content: "pi>"' in html
+    assert 'id="pi-terminal"' in html
+    assert 'id="terminal-reconnect"' in html
+    assert 'src="/static/xterm.js"' in html
+    assert 'src="/static/addon-fit.js"' in html
+    assert '/terminal/ws' in html
     assert "ha-pi-conversation-view" in html
     assert "localStorage" in html
+
+
+async def test_static_terminal_assets_are_served(tmp_path: Path) -> None:
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        xterm = await client.get("/static/xterm.js")
+        styles = await client.get("/static/xterm.css")
+
+    assert xterm.status_code == 200
+    assert "Terminal" in xterm.text
+    assert styles.status_code == 200
+    assert ".xterm" in styles.text
 
 
 async def test_logs_page_renders_logs_with_active_nav_and_no_store(tmp_path: Path) -> None:

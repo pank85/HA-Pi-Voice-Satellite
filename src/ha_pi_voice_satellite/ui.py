@@ -20,8 +20,9 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, Form, Query, Request
+from fastapi import FastAPI, Form, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
@@ -49,6 +50,7 @@ from .pipeline import VOICE_PROMPT_TEMPLATE
 from .services import ServiceError, WyomingTTS, _encode_wav
 from .pi_client import PiChat
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
+from .terminal import DEFAULT_TERMINAL_COMMAND, is_same_origin, serve_terminal
 
 DEFAULT_UI_HOST = "127.0.0.1"
 DEFAULT_UI_PORT = 8080
@@ -57,7 +59,24 @@ MAX_LOG_LINES = 500
 DEFAULT_SATELLITE_PID_FILE = "/config/satellite.pid"
 LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+
+
+def _terminal_working_directory() -> Path:
+    candidates = [Path(os.environ["PI_WORKSPACE"])] if os.environ.get("PI_WORKSPACE") else [Path("/data")]
+    for candidate in candidates:
+        if candidate.is_dir() and os.access(candidate, os.W_OK):
+            return candidate
+    return Path.home()
+
+
+def _terminal_environment() -> dict[str, str]:
+    env = dict(os.environ)
+    env.setdefault("TERM", "xterm-256color")
+    env.setdefault("LANG", "C.UTF-8")
+    env["COLORTERM"] = "truecolor"
+    return env
 
 
 def _prompt_override(value: Any) -> Any:
@@ -477,6 +496,7 @@ def create_app(
     firmware_path: str | Path | None = None,
     backup_dir: str | Path | None = None,
     ota_flash: Callable[[str, Path], firmware_ota.FlashResult] | None = None,
+    terminal_command: Sequence[str] | None = None,
 ) -> FastAPI:
     """Create the FastAPI web UI application."""
     config_file = Path(config_path)
@@ -501,6 +521,8 @@ def create_app(
     ring_handler = _ensure_ring_handler()
 
     app = FastAPI(title="HA Pi Voice Satellite UI", version=__version__)
+    if _STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
     sample_rates = sorted(SUPPORTED_SAMPLE_RATES)
     valid_states = [member.value for member in SatelliteState]
 
@@ -1249,6 +1271,19 @@ def create_app(
         if wants_json:
             return JSONResponse({"ok": True, "id": session_id}, headers=_NO_STORE_HEADERS)
         return _status_redirect()
+
+    @app.websocket("/terminal/ws")
+    async def terminal_socket(websocket: WebSocket) -> None:
+        if not is_same_origin(websocket.headers.get("origin"), websocket.headers.get("host")):
+            await websocket.close(code=1008)
+            return
+        command = terminal_command if terminal_command is not None else DEFAULT_TERMINAL_COMMAND
+        await serve_terminal(
+            websocket,
+            command=command,
+            cwd=_terminal_working_directory(),
+            env=_terminal_environment(),
+        )
 
     @app.get("/status", response_class=HTMLResponse)
     async def status_page(

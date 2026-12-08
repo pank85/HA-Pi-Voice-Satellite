@@ -35,7 +35,7 @@ piper-http = "ha_pi_voice_satellite.piper_http:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ha_pi_voice_satellite = ["templates/*.html"]
+ha_pi_voice_satellite = ["templates/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

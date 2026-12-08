@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}HA Pi Voice Satellite{% endblock %}</title>
+  {% block head %}{% endblock %}
   <style>
     :root {
       color-scheme: dark;
@@ -726,6 +727,52 @@
       text-align: left;
     }
     .chat-card.terminal-mode .chat-empty::before { content: "# "; }
+
+    /* Interactive Pi terminal */
+    .chat-card.terminal-mode .chat,
+    .chat-card.terminal-mode .chat-composer,
+    .chat-card.terminal-mode .chat-hint,
+    .chat-card.terminal-mode .chat-jump,
+    .chat-card.terminal-mode .chat-error,
+    .chat-card.terminal-mode .reset-form,
+    .chat-card.terminal-mode .pagination { display: none; }
+    .pi-terminal-panel { display: none; flex-direction: column; min-width: 0; }
+    .chat-card.terminal-mode .pi-terminal-panel { display: flex; }
+    .pi-terminal-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem 0.8rem;
+      padding: 0.45rem 0.85rem;
+      border: 1px solid var(--border);
+      border-bottom: 0;
+      background: #0c1d2f;
+      color: var(--muted);
+      font-size: 0.76rem;
+    }
+    .pi-terminal-toolbar .terminal-actions { display: inline-flex; gap: 0.4rem; }
+    .pi-terminal-toolbar button {
+      min-height: 34px;
+      padding: 0.25rem 0.7rem;
+      border-radius: 999px;
+      background: #244b68;
+      color: var(--text);
+      font-size: 0.74rem;
+      box-shadow: none;
+    }
+    .pi-terminal {
+      height: min(30rem, 62vh);
+      min-height: 16rem;
+      padding: 0.55rem 0.4rem 0.4rem 0.7rem;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 0 0 14px 14px;
+      background: #04101c;
+      box-shadow: inset 0 1px 0 rgba(125, 211, 252, 0.04);
+    }
+    .pi-terminal .xterm { height: 100%; }
+    .pi-terminal .xterm-viewport { background: transparent !important; }
 
     .sr-only {
       position: absolute;

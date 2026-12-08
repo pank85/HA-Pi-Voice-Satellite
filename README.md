@@ -107,7 +107,7 @@ the volume and its backups.
   entity-cache refresh action.
 - **Advanced** (`/advanced`): audio, service and other low-level runtime
   settings.
-- **Status** (`/status`): service status, the shared conversation (live-updated, with Chat/Terminal views and a "New conversation" reset that starts a fresh Pi session), and logs.
+- **Status** (`/status`): service status, the shared conversation (live-updated, with Chat/Terminal views and a "New conversation" reset that starts a fresh Pi session), and logs. The Terminal view is a real PTY-backed Pi CLI: run `/login` there to connect a provider and `/model` to switch models. Provider and model changes apply to the CLI immediately and to the embedded agent on its next start, so restart the app after changing the model.
 
 Each settings form merges its own fields into the existing configuration;
 omitted fields and blank secrets are preserved. Validation failures do not save

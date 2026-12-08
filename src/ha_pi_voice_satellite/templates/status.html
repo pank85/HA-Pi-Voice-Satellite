@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block head %}<link rel="stylesheet" href="/static/xterm.css">{% endblock %}
 {% from "_pagination.html" import pager %}
 {% block title %}Main — HA Pi Voice Satellite{% endblock %}
 {% block content %}
@@ -28,7 +29,7 @@
       <div class="chat-head-actions">
         <div class="chat-view-switch" id="chat-view-switch" role="group" aria-label="Conversation view">
           <button type="button" class="chat-view-option" data-view="chat" aria-pressed="true" aria-controls="chat-transcript">Chat</button>
-          <button type="button" class="chat-view-option" data-view="terminal" aria-pressed="false" aria-controls="chat-transcript">Terminal</button>
+          <button type="button" class="chat-view-option" data-view="terminal" aria-pressed="false" aria-controls="pi-terminal">Terminal</button>
         </div>
         <form method="post" action="/session/reset" class="reset-form" id="reset-form">
           <button type="submit" class="button-secondary">New conversation</button>
@@ -38,7 +39,18 @@
 
     <div class="terminal-chrome" id="terminal-chrome" aria-hidden="true">
       <span class="terminal-dots"><span></span><span></span><span></span></span>
-      <span class="terminal-title">pi@satellite: ~/conversation</span>
+      <span class="terminal-title">pi@satellite: ~</span>
+    </div>
+
+    <div class="pi-terminal-panel" id="pi-terminal-panel">
+      <div class="pi-terminal-toolbar">
+        <span>Pi CLI · run <code>/login</code> for providers, <code>/model</code> to switch models</span>
+        <span class="terminal-actions">
+          <button type="button" id="terminal-reconnect">Reconnect</button>
+          <button type="button" id="terminal-clear">Clear</button>
+        </span>
+      </div>
+      <div class="pi-terminal" id="pi-terminal" aria-label="Interactive Pi terminal"></div>
     </div>
 
     <div class="chat" id="chat-transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="false" tabindex="0">
@@ -82,18 +94,83 @@
 
 {% endblock %}
 {% block scripts %}
+<script src="/static/xterm.js"></script>
+<script src="/static/addon-fit.js"></script>
 <script>
 (() => {
   const VIEW_STORAGE_KEY = 'ha-pi-conversation-view';
   const chatCard = document.getElementById('session_page');
   const viewSwitch = document.getElementById('chat-view-switch');
   const viewButtons = viewSwitch ? Array.from(viewSwitch.querySelectorAll('[data-view]')) : [];
+  const terminalPanel = document.getElementById('pi-terminal');
+  let piTerminal = null;
+  let fitAddon = null;
+  let terminalSocket = null;
+
+  const fitTerminal = () => {
+    if (!fitAddon) return;
+    try { fitAddon.fit(); } catch { /* the panel may be hidden or unsized */ }
+  };
+  const sendResize = () => {
+    if (!piTerminal || !terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
+    terminalSocket.send(JSON.stringify({ type: 'resize', cols: piTerminal.cols, rows: piTerminal.rows }));
+  };
+  const connectTerminal = () => {
+    if (!piTerminal) return;
+    if (terminalSocket) {
+      terminalSocket.onclose = null;
+      terminalSocket.close();
+    }
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    terminalSocket = new WebSocket(`${protocol}//${location.host}/terminal/ws`);
+    terminalSocket.binaryType = 'arraybuffer';
+    terminalSocket.onopen = () => sendResize();
+    terminalSocket.onmessage = (event) => {
+      if (!piTerminal) return;
+      if (event.data instanceof ArrayBuffer) piTerminal.write(new Uint8Array(event.data));
+      else piTerminal.write(String(event.data));
+    };
+    terminalSocket.onclose = () => {
+      if (piTerminal) piTerminal.write('\r\n\x1b[33mTerminal disconnected. Use Reconnect.\x1b[0m\r\n');
+    };
+  };
+  const startTerminal = () => {
+    if (piTerminal) { fitTerminal(); return; }
+    if (!terminalPanel || typeof Terminal !== 'function') return;
+    piTerminal = new Terminal({
+      cursorBlink: true,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      fontSize: 13,
+      scrollback: 5000,
+      theme: {
+        background: '#04101c',
+        foreground: '#d9edf9',
+        cursor: '#7dd3fc',
+        selectionBackground: '#244b68',
+      },
+    });
+    fitAddon = typeof FitAddon !== 'undefined' ? new FitAddon.FitAddon() : null;
+    if (fitAddon) piTerminal.loadAddon(fitAddon);
+    piTerminal.open(terminalPanel);
+    fitTerminal();
+    piTerminal.onData((data) => {
+      if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) {
+        terminalSocket.send(JSON.stringify({ type: 'input', data }));
+      }
+    });
+    connectTerminal();
+  };
+
   const setView = (view, persist) => {
     const terminal = view === 'terminal';
     if (chatCard) chatCard.classList.toggle('terminal-mode', terminal);
     viewButtons.forEach((button) => {
       button.setAttribute('aria-pressed', String(button.dataset.view === view));
     });
+    if (terminal) {
+      startTerminal();
+      requestAnimationFrame(() => { fitTerminal(); sendResize(); if (piTerminal) piTerminal.focus(); });
+    }
     if (persist) {
       try { localStorage.setItem(VIEW_STORAGE_KEY, view); } catch { /* storage may be unavailable */ }
     }
@@ -106,6 +183,15 @@
       button.addEventListener('click', () => setView(button.dataset.view, true));
     });
   }
+  const reconnectButton = document.getElementById('terminal-reconnect');
+  if (reconnectButton) reconnectButton.addEventListener('click', connectTerminal);
+  const clearButton = document.getElementById('terminal-clear');
+  if (clearButton) clearButton.addEventListener('click', () => { if (piTerminal) piTerminal.clear(); });
+  window.addEventListener('resize', () => {
+    if (!chatCard || !chatCard.classList.contains('terminal-mode')) return;
+    fitTerminal();
+    sendResize();
+  });
 
   const form = document.getElementById('chat-form');
   if (!form) return;

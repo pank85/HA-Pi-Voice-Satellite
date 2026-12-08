@@ -57,6 +57,11 @@ logs:
     docker compose -f deploy/docker-compose.yml restart app
     docker compose -f deploy/docker-compose.yml logs -f app
 
+The Status page also has a real terminal (Terminal tab) running the Pi CLI in
+the app container. Use it to connect providers with `/login` and switch models
+with `/model`; the embedded agent picks up the new model when it restarts. The
+terminal is an administrative shell, so keep the UI on a trusted network.
+
 The UI and the embedded services share `/config/satellite.toml` (non-secret
 settings) and `/config/.env` (secrets and Pi runtime settings, mode `0600`) in a
 Docker volume. Services load settings at startup; saving in the UI does not
