@@ -289,9 +289,25 @@ async def test_fetch_entity_aliases_parses_registry(monkeypatch):
                     "type": "result",
                     "success": True,
                     "result": [
-                        {"entity_id": "light.a", "aliases": ["σποτ", 3, "  "]},
-                        {"entity_id": "switch.b", "aliases": []},
+                        {"entity_id": "light.a"},
+                        {"entity_id": "switch.b"},
                     ],
+                }
+            ),
+            json.dumps(
+                {
+                    "id": 1000,
+                    "type": "result",
+                    "success": True,
+                    "result": {"entity_id": "light.a", "aliases": ["σποτ", None, 3, "  "]},
+                }
+            ),
+            json.dumps(
+                {
+                    "id": 1001,
+                    "type": "result",
+                    "success": True,
+                    "result": {"entity_id": "switch.b", "aliases": []},
                 }
             ),
         ]
@@ -309,6 +325,16 @@ async def test_fetch_entity_aliases_parses_registry(monkeypatch):
     assert connect_kwargs.get("max_size") is None
     assert json.loads(socket.sent[0]) == {"type": "auth", "access_token": "tok"}
     assert json.loads(socket.sent[1]) == {"id": 1, "type": "config/entity_registry/list"}
+    assert json.loads(socket.sent[2]) == {
+        "id": 1000,
+        "type": "config/entity_registry/get",
+        "entity_id": "light.a",
+    }
+    assert json.loads(socket.sent[3]) == {
+        "id": 1001,
+        "type": "config/entity_registry/get",
+        "entity_id": "switch.b",
+    }
 
 
 @pytest.mark.asyncio

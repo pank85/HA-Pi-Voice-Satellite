@@ -230,13 +230,14 @@ AliasProvider = Callable[[], Awaitable[Mapping[str, Sequence[str]]]]
 EntityProvider = Callable[[], Awaitable[list["HAEntity"]]]
 
 
-async def fetch_entity_aliases(url: str, token: str, *, timeout: float = 5.0) -> dict[str, tuple[str, ...]]:
+async def fetch_entity_aliases(url: str, token: str, *, timeout: float = 15.0) -> dict[str, tuple[str, ...]]:
     """Read Assist aliases from the Home Assistant entity registry over WebSocket.
 
-    Aliases are registry metadata and are not exposed by the REST API, so this
-    opens the WebSocket API, authenticates and asks for the registry once.
-    Any failure returns an empty mapping: matching then falls back to friendly
-    names instead of failing the voice turn.
+    Aliases are registry metadata and are not exposed by the REST API. The
+    registry list response omits them in current HA releases, so each entry is
+    fetched individually (pipelined on one connection). Any failure returns an
+    empty mapping: matching then falls back to friendly names instead of
+    failing the voice turn.
     """
     base = url.rstrip("/")
     if base.startswith("https://"):
@@ -259,24 +260,51 @@ async def fetch_entity_aliases(url: str, token: str, *, timeout: float = 5.0) ->
                 if not isinstance(auth, dict) or auth.get("type") != "auth_ok":
                     return {}
                 await socket.send(json.dumps({"id": 1, "type": "config/entity_registry/list"}))
+                entity_ids: list[str] = []
                 while True:
                     message = json.loads(await socket.recv())
                     if not isinstance(message, dict) or message.get("id") != 1:
                         continue
                     if message.get("type") != "result" or not message.get("success"):
                         return {}
-                    entries = message.get("result")
-                    if isinstance(entries, list):
-                        for entry in entries:
-                            if not isinstance(entry, dict):
-                                continue
-                            entity_id = entry.get("entity_id")
-                            raw_aliases = entry.get("aliases")
-                            if isinstance(entity_id, str) and isinstance(raw_aliases, list):
-                                cleaned = tuple(a for a in raw_aliases if isinstance(a, str) and a.strip())
-                                if cleaned:
-                                    aliases[entity_id] = cleaned
-                    return aliases
+                    registry = message.get("result")
+                    if isinstance(registry, list):
+                        entity_ids = [
+                            entry["entity_id"]
+                            for entry in registry
+                            if isinstance(entry, dict) and isinstance(entry.get("entity_id"), str)
+                        ]
+                    break
+                if not entity_ids:
+                    return {}
+                first_id = 1000
+                for offset, entity_id in enumerate(entity_ids):
+                    await socket.send(json.dumps({
+                        "id": first_id + offset,
+                        "type": "config/entity_registry/get",
+                        "entity_id": entity_id,
+                    }))
+                pending = set(range(first_id, first_id + len(entity_ids)))
+                while pending:
+                    message = json.loads(await socket.recv())
+                    if not isinstance(message, dict):
+                        continue
+                    message_id = message.get("id")
+                    if message_id not in pending:
+                        continue
+                    pending.discard(message_id)
+                    if message.get("type") != "result" or not message.get("success"):
+                        continue
+                    entry = message.get("result")
+                    if not isinstance(entry, dict):
+                        continue
+                    entity_id = entry.get("entity_id")
+                    raw_aliases = entry.get("aliases")
+                    if isinstance(entity_id, str) and isinstance(raw_aliases, list):
+                        cleaned = tuple(a for a in raw_aliases if isinstance(a, str) and a.strip())
+                        if cleaned:
+                            aliases[entity_id] = cleaned
+                return aliases
     except (OSError, TimeoutError, ValueError, websockets.WebSocketException):
         return {}
 
