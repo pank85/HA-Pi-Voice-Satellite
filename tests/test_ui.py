@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import signal
 import stat
 import subprocess
@@ -17,6 +18,7 @@ from ha_pi_voice_satellite.satellite import SatelliteState
 from ha_pi_voice_satellite.ui import (
     DEFAULT_UI_HOST,
     DEFAULT_UI_PORT,
+    _session_event_stream,
     build_parser,
     create_app,
     main,
@@ -311,6 +313,86 @@ async def test_status_page_renders_session_prompt_and_response(tmp_path: Path) -
     assert "Είναι 18:30." in resp.text
     assert 'msg-user' in resp.text
     assert 'msg-assistant' in resp.text
+    assert 'data-session-page=' in resp.text
+    assert "EventSource('/session/events')" in resp.text
+    assert "'session-update'" in resp.text
+
+
+async def test_session_turns_api_returns_parsed_conversation(tmp_path: Path) -> None:
+    log_path = tmp_path / "satellite.log"
+    log_path.write_text(
+        "\n".join(
+            [
+                json.dumps({"event": "ui_prompt", "text": "Γεια σου"}),
+                json.dumps({"event": "ui_response", "text": "Γεια!"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+        log_path=log_path,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/session/turns")
+
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    assert resp.json()["turns"] == [
+        {"role": "user", "text": "Γεια σου"},
+        {"role": "assistant", "text": "Γεια!"},
+    ]
+
+
+async def test_session_event_stream_signals_log_changes(tmp_path: Path) -> None:
+    log_path = tmp_path / "satellite.log"
+    log_path.write_text("one\n", encoding="utf-8")
+
+    class ConnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    stream = _session_event_stream(ConnectedRequest(), log_path, poll_interval=0.01)
+    assert await anext(stream) == "retry: 3000\n\n"
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write("two\n")
+    event = await asyncio.wait_for(anext(stream), timeout=2)
+    assert event == "event: session-update\ndata: refresh\n\n"
+    await stream.aclose()
+
+
+async def test_status_page_has_chat_terminal_view_switch(tmp_path: Path) -> None:
+    app = create_app(
+        config_path=tmp_path / "satellite.toml",
+        env_path=tmp_path / ".env",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/status")
+
+    assert resp.status_code == 200
+    html = resp.text
+    # Presentation only: the switch never adds a second conversation source.
+    assert html.count('id="chat-transcript"') == 1
+    assert 'id="chat-view-switch"' in html
+    assert 'role="group" aria-label="Conversation view"' in html
+    assert 'data-view="chat" aria-pressed="true"' in html
+    assert 'data-view="terminal" aria-pressed="false"' in html
+    assert 'aria-controls="chat-transcript"' in html
+    # Terminal-mode hooks: window chrome, mode class, prompt prefixes, persistence.
+    assert '<div class="terminal-chrome" id="terminal-chrome" aria-hidden="true">' in html
+    assert '.chat-card.terminal-mode .terminal-chrome' in html
+    assert 'you@satellite:~$' in html
+    assert 'content: "pi>"' in html
+    assert "ha-pi-conversation-view" in html
+    assert "localStorage" in html
 
 
 async def test_logs_page_renders_logs_with_active_nav_and_no_store(tmp_path: Path) -> None:
@@ -754,9 +836,11 @@ async def test_ha_settings_and_session_round_trip(tmp_path: Path) -> None:
         assert response.status_code == 303
         page = await client.get("/")
         ha_page = await client.get("/home-assistant")
+        fastpath_page = await client.get("/ha-fastpath")
         assert 'name="ha_url"' in ha_page.text
-        assert 'name="ha_only"' in ha_page.text
         assert 'name="ha_token"' in ha_page.text
+        assert 'name="ha_only"' not in ha_page.text
+        assert 'name="ha_only"' in fastpath_page.text
         assert 'name="reply_language"' in page.text
         assert "secret-ha-token" not in page.text
         assert "English" in page.text or "en" in page.text
@@ -854,17 +938,20 @@ async def test_scoped_errors_and_origin_protection(tmp_path: Path, scope: str, f
 async def test_enhanced_mode_survives_validation_and_resubmission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = tmp_path / "satellite.toml"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
-    monkeypatch.delenv("HASS_ONLY", raising=False)
+    # Process HASS_ONLY forces the token check even though the form posts Enhanced.
+    monkeypatch.setenv("HASS_ONLY", "true")
     monkeypatch.delenv("HASS_TOKEN", raising=False)
     app = create_app(config_path=cfg, env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings/home-assistant", data={"ha_only": "false", "ha_url": "not a url"})
+        response = await client.post("/settings/ha-fastpath", data={"ha_only": "false"})
         assert response.status_code == 422
         assert '<option value="false" selected>Enhanced</option>' in response.text
         assert '<option value="true" selected>' not in response.text
-        assert 'action="/settings/home-assistant"' in response.text
-        response = await client.post("/settings/home-assistant", data={"ha_only": "false", "ha_url": "http://ha.example:8123"})
+        assert 'action="/settings/ha-fastpath"' in response.text
+        monkeypatch.delenv("HASS_ONLY")
+        response = await client.post("/settings/ha-fastpath", data={"ha_only": "false", "on_words": "turn on"})
         assert response.status_code == 303
+        assert response.headers["location"] == "/ha-fastpath?saved=1"
         assert (await client.get("/api/settings")).json()["settings"]["homeassistant"]["only"] is False
 
 
@@ -912,12 +999,12 @@ async def test_scoped_ha_only_requires_token_or_process_environment(tmp_path: Pa
         assert "process-token" not in (await client.get("/api/settings")).text
 
 
-async def test_home_assistant_page_renders_keywords_and_conversation_page_prompt(tmp_path: Path) -> None:
+async def test_ha_fastpath_page_renders_keywords_and_conversation_page_prompt(tmp_path: Path) -> None:
     from ha_pi_voice_satellite.pipeline import VOICE_PROMPT_TEMPLATE
 
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        ha_page = await client.get("/home-assistant")
+        ha_page = await client.get("/ha-fastpath")
         conversation_page = await client.get("/")
     assert ha_page.status_code == 200
     for field_name in ("on_words", "off_words", "open_words", "close_words", "generic_words"):
@@ -964,7 +1051,7 @@ async def test_saving_a_tweaked_prompt_stores_the_override(tmp_path: Path) -> No
     assert "(1-2 προτάσεις)" in page.text
 
 
-async def test_general_and_home_assistant_settings_save_keywords_and_prompt(tmp_path: Path) -> None:
+async def test_general_and_ha_fastpath_settings_save_keywords_and_prompt(tmp_path: Path) -> None:
     cfg = tmp_path / "satellite.toml"
     env = tmp_path / ".env"
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
@@ -980,7 +1067,7 @@ async def test_general_and_home_assistant_settings_save_keywords_and_prompt(tmp_
         )
         assert response.status_code == 303
         response = await client.post(
-            "/settings/home-assistant",
+            "/settings/ha-fastpath",
             data={
                 "on_words": "φώτισε, turn on",
                 "off_words": "",
@@ -989,7 +1076,7 @@ async def test_general_and_home_assistant_settings_save_keywords_and_prompt(tmp_
         )
         assert response.status_code == 303
         page = await client.get("/")
-        ha_page = await client.get("/home-assistant")
+        ha_page = await client.get("/ha-fastpath")
 
     settings = load_settings(str(cfg), environ={"LLM_API_KEY": "k"})
     assert settings.ha_on_words == ("φώτισε", "turn on")
@@ -1021,7 +1108,7 @@ async def test_refresh_ha_entities_button_updates_cache(tmp_path: Path, monkeypa
         response = await client.post("/ha/refresh")
         assert response.status_code == 303
         assert response.headers["location"] == "/?ha=refreshed"
-        page = await client.get("/home-assistant?ha=refreshed")
+        page = await client.get("/ha-fastpath?ha=refreshed")
 
     assert "Home Assistant entities refreshed." in page.text
     assert "1 entities cached" in page.text
@@ -1034,7 +1121,7 @@ async def test_https_origin_behind_tls_terminating_proxy_is_same_site(tmp_path: 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://hvs.example", follow_redirects=False
     ) as client:
-        for path in ("/ha/refresh", "/settings/general"):
+        for path in ("/ha/refresh", "/settings/general", "/settings/ha-fastpath"):
             response = await client.post(
                 path,
                 data={},
@@ -1048,12 +1135,13 @@ async def test_cross_site_posts_are_still_rejected(tmp_path: Path) -> None:
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://hvs.example", follow_redirects=False
     ) as client:
-        for headers in (
-            {"origin": "https://evil.example"},
-            {"sec-fetch-site": "cross-site"},
-        ):
-            response = await client.post("/ha/refresh", data={}, headers=headers)
-            assert response.status_code == 403
+        for path in ("/ha/refresh", "/settings/ha-fastpath"):
+            for headers in (
+                {"origin": "https://evil.example"},
+                {"sec-fetch-site": "cross-site"},
+            ):
+                response = await client.post(path, data={}, headers=headers)
+                assert response.status_code == 403
 
 
 async def test_refresh_ha_entities_without_token_reports_missing(tmp_path: Path) -> None:
@@ -1199,23 +1287,45 @@ async def test_navigation_lists_destinations_in_approved_order(tmp_path: Path) -
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         html = (await client.get("/")).text
     nav = html[html.index("<nav"):html.index("</nav>")]
-    hrefs = ['href="/status"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/advanced"', 'href="/logs"']
+    hrefs = ['href="/status"', 'href="/"', 'href="/voices"', 'href="/device"', 'href="/home-assistant"', 'href="/ha-fastpath"', 'href="/advanced"', 'href="/logs"']
     positions = [nav.index(href) for href in hrefs]
     assert positions == sorted(positions)
     assert 'aria-current="page"' in nav
 
 
-async def test_home_assistant_page_renders_connection_keywords_and_cache(tmp_path: Path) -> None:
+async def test_home_assistant_page_renders_only_connection(tmp_path: Path) -> None:
     app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         page = await client.get("/home-assistant")
     assert page.status_code == 200
-    for field_name in ("ha_url", "ha_token", "ha_only", "on_words", "off_words", "open_words", "close_words", "generic_words"):
+    for field_name in ("ha_url", "ha_token"):
         assert f'name="{field_name}"' in page.text
+    for field_name in ("ha_only", "on_words", "off_words", "open_words", "close_words", "generic_words"):
+        assert f'name="{field_name}"' not in page.text
     assert 'action="/settings/home-assistant"' in page.text
-    assert 'action="/ha/refresh?next=/home-assistant"' in page.text
-    assert "Refresh HA entities" in page.text
+    assert 'action="/ha/refresh?next=/home-assistant"' not in page.text
+    assert "Refresh HA entities" not in page.text
     assert "not set" in page.text
+
+
+async def test_ha_fastpath_page_renders_routing_keywords_and_cache(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        page = await client.get("/ha-fastpath")
+    assert page.status_code == 200
+    for field_name in ("ha_only", "on_words", "off_words", "open_words", "close_words", "generic_words"):
+        assert f'name="{field_name}"' in page.text
+    for field_name in ("ha_url", "ha_token"):
+        assert f'name="{field_name}"' not in page.text
+    assert 'action="/settings/ha-fastpath"' in page.text
+    assert 'action="/ha/refresh?next=/ha-fastpath"' in page.text
+    assert "Refresh HA entities" in page.text
+    # The page explains the pipeline and both routing modes.
+    assert "How HA FastPath works" in page.text
+    assert "Assist aliases" in page.text
+    assert "Lite / HA Only" in page.text
+    assert "Enhanced" in page.text
+    assert 'href="/ha-fastpath"' in page.text
 
 
 async def test_advanced_page_renders_audio_logging_restart_and_effective_limits(tmp_path: Path) -> None:
@@ -1246,10 +1356,16 @@ async def test_scoped_home_assistant_and_advanced_saves(tmp_path: Path) -> None:
     ) as client:
         response = await client.post(
             "/settings/home-assistant",
-            data={"ha_url": "http://ha.example:8123", "ha_only": "false", "on_words": "turn on"},
+            data={"ha_url": "http://ha.example:8123"},
         )
         assert response.status_code == 303
         assert response.headers["location"] == "/home-assistant?saved=1"
+        response = await client.post(
+            "/settings/ha-fastpath",
+            data={"ha_only": "false", "on_words": "turn on"},
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == "/ha-fastpath?saved=1"
         response = await client.post(
             "/settings/advanced",
             data={"output_sample_rate": "48000", "silence_seconds": "1.2", "speech_threshold": "750", "log_level": "DEBUG"},
@@ -1278,7 +1394,7 @@ async def test_advanced_validation_error_rerenders_advanced_page(tmp_path: Path)
     assert "Advanced" in response.text
 
 
-async def test_home_assistant_validation_error_rerenders_home_assistant_page(
+async def test_ha_fastpath_validation_error_rerenders_ha_fastpath_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("HASS_TOKEN", raising=False)
@@ -1286,12 +1402,12 @@ async def test_home_assistant_validation_error_rerenders_home_assistant_page(
     write_settings_toml(cfg, {"satellite": {"host": "192.0.2.1"}})
     app = create_app(config_path=cfg, env_path=tmp_path / ".env")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/settings/home-assistant", data={"ha_only": "true"})
+        response = await client.post("/settings/ha-fastpath", data={"ha_only": "true"})
     assert response.status_code == 422
     assert "HASS_TOKEN" in response.text
-    assert 'action="/settings/home-assistant"' in response.text
+    assert 'action="/settings/ha-fastpath"' in response.text
     assert '<option value="true" selected>' in response.text
-    assert 'action="/settings/general"' not in response.text
+    assert 'action="/settings/home-assistant"' not in response.text
 
 
 async def test_refresh_and_restart_redirect_to_the_requesting_page(tmp_path: Path) -> None:
@@ -1299,9 +1415,9 @@ async def test_refresh_and_restart_redirect_to_the_requesting_page(tmp_path: Pat
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver", follow_redirects=False
     ) as client:
-        refresh = await client.post("/ha/refresh?next=/home-assistant")
+        refresh = await client.post("/ha/refresh?next=/ha-fastpath")
         restart = await client.post("/restart?next=/advanced")
         unsafe = await client.post("/ha/refresh?next=https://evil.example")
-    assert refresh.headers["location"] == "/home-assistant?ha=missing"
+    assert refresh.headers["location"] == "/ha-fastpath?ha=missing"
     assert restart.headers["location"] == "/advanced?restart=unavailable"
     assert unsafe.headers["location"] == "/?ha=missing"

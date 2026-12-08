@@ -3,6 +3,7 @@
 {% block content %}
   <h1>Home Assistant</h1>
   <p class="hint">Used for supported device commands, never for audio or conversation. The token is separate from the ESPHome Noise key.</p>
+  <p class="hint">Command routing, spoken keywords and the entity cache are on <a href="/ha-fastpath">HA FastPath</a>.</p>
   {% if saved %}
     <div class="alert alert-ok" role="status">
       Settings saved. Restart the satellite service to apply changes.
@@ -45,69 +46,9 @@
     </div>
   </section>
 
-  <section class="card">
-    <h2>Command routing</h2>
-    <div class="grid">
-      <div class="field">
-        <label for="ha_only">Mode</label>
-        <select id="ha_only" name="ha_only"><option value="true" {% if values.homeassistant.only %}selected{% endif %}>Lite / HA Only</option><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Enhanced</option></select>
-        <p class="hint">Supported Home Assistant commands are tried first when configured. Lite requires an HA token and rejects unmatched or unresolved commands. Enhanced falls back to the Pi agent for unmatched or unresolved commands; HA service or network errors may not fall back.</p>
-      </div>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>Spoken keywords</h2>
-    <p class="hint">Comma-separated words that start a device command. Matching also searches each entity's Assist aliases, not only its name. Leave a field empty to disable that keyword set.</p>
-    <div class="grid">
-      <div class="field">
-        <label for="on_words">Turn on</label>
-        <input id="on_words" name="on_words" type="text" value="{{ values.homeassistant.on_words }}">
-        <p class="hint">e.g. άναψε, ανάψτε, άνοιξε, turn on</p>
-      </div>
-      <div class="field">
-        <label for="off_words">Turn off</label>
-        <input id="off_words" name="off_words" type="text" value="{{ values.homeassistant.off_words }}">
-        <p class="hint">e.g. σβήσε, σβήστε, κλείσε, turn off</p>
-      </div>
-      <div class="field">
-        <label for="open_words">Open cover</label>
-        <input id="open_words" name="open_words" type="text" value="{{ values.homeassistant.open_words }}">
-        <p class="hint">e.g. ανέβασε, ανεβάστε, open cover</p>
-      </div>
-      <div class="field">
-        <label for="close_words">Close cover</label>
-        <input id="close_words" name="close_words" type="text" value="{{ values.homeassistant.close_words }}">
-        <p class="hint">e.g. κατέβασε, κατεβάστε, close cover</p>
-      </div>
-      <div class="field">
-        <label for="generic_words">Generic device words</label>
-        <input id="generic_words" name="generic_words" type="text" value="{{ values.homeassistant.generic_words }}">
-        <p class="hint">Dropped before matching, so «φως βούδα» still finds «Σποτ Βούδας».</p>
-      </div>
-    </div>
-  </section>
-
   <div class="actions">
     <span class="hint">Restart the satellite service after saving.</span>
     <button type="submit">Save Home Assistant settings</button>
   </div>
 </form>
-
-<section class="card">
-  <h2>Entity cache</h2>
-  <p class="hint">Commands match against the cached entity list. Refresh it after adding or renaming entities in Home Assistant.</p>
-  <div class="actions">
-    <span class="hint">
-      {% if ha_cache.count %}
-        {{ ha_cache.count }} entities cached{% if ha_cache.updated %} · updated {{ ha_cache.updated }}{% endif %}
-      {% else %}
-        No cached entities yet.
-      {% endif %}
-    </span>
-    <form method="post" action="/ha/refresh?next=/home-assistant">
-      <button type="submit" class="button-secondary">Refresh HA entities</button>
-    </form>
-  </div>
-</section>
 {% endblock %}

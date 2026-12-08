@@ -16,7 +16,7 @@
     </p>
   </section>
 
-  <section class="card chat-card" id="session_page">
+  <section class="card chat-card" id="session_page" data-session-page="{{ session_page.number }}" data-session-pages="{{ session_page.pages }}">
     <div class="chat-head">
       <div>
         <h2>Conversation</h2>
@@ -25,9 +25,20 @@
           Same Pi session as the satellite.
         </p>
       </div>
-      <form method="post" action="/session/reset" class="reset-form" id="reset-form">
-        <button type="submit" class="button-secondary">New conversation</button>
-      </form>
+      <div class="chat-head-actions">
+        <div class="chat-view-switch" id="chat-view-switch" role="group" aria-label="Conversation view">
+          <button type="button" class="chat-view-option" data-view="chat" aria-pressed="true" aria-controls="chat-transcript">Chat</button>
+          <button type="button" class="chat-view-option" data-view="terminal" aria-pressed="false" aria-controls="chat-transcript">Terminal</button>
+        </div>
+        <form method="post" action="/session/reset" class="reset-form" id="reset-form">
+          <button type="submit" class="button-secondary">New conversation</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="terminal-chrome" id="terminal-chrome" aria-hidden="true">
+      <span class="terminal-dots"><span></span><span></span><span></span></span>
+      <span class="terminal-title">pi@satellite: ~/conversation</span>
     </div>
 
     <div class="chat" id="chat-transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="false" tabindex="0">
@@ -73,6 +84,29 @@
 {% block scripts %}
 <script>
 (() => {
+  const VIEW_STORAGE_KEY = 'ha-pi-conversation-view';
+  const chatCard = document.getElementById('session_page');
+  const viewSwitch = document.getElementById('chat-view-switch');
+  const viewButtons = viewSwitch ? Array.from(viewSwitch.querySelectorAll('[data-view]')) : [];
+  const setView = (view, persist) => {
+    const terminal = view === 'terminal';
+    if (chatCard) chatCard.classList.toggle('terminal-mode', terminal);
+    viewButtons.forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    });
+    if (persist) {
+      try { localStorage.setItem(VIEW_STORAGE_KEY, view); } catch { /* storage may be unavailable */ }
+    }
+  };
+  if (viewButtons.length) {
+    let stored = null;
+    try { stored = localStorage.getItem(VIEW_STORAGE_KEY); } catch { stored = null; }
+    setView(stored === 'terminal' ? 'terminal' : 'chat', false);
+    viewButtons.forEach((button) => {
+      button.addEventListener('click', () => setView(button.dataset.view, true));
+    });
+  }
+
   const form = document.getElementById('chat-form');
   if (!form) return;
   const input = document.getElementById('session-text');
@@ -84,6 +118,10 @@
   const empty = document.getElementById('chat-empty');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const MAX_ROWS = 5;
+  const sessionSection = document.getElementById('session_page');
+  const sessionPage = Number(sessionSection?.dataset.sessionPage || 1);
+  const sessionPages = Number(sessionSection?.dataset.sessionPages || 1);
+  const autoRefresh = sessionPage >= sessionPages;
 
   const nearBottom = () => transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
   const scrollToLatest = () => transcript.scrollTo({ top: transcript.scrollHeight, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
@@ -96,9 +134,10 @@
     input.style.height = Math.min(input.scrollHeight, lineHeight * MAX_ROWS + 16) + 'px';
   };
 
-  const makeMessage = (role, text) => {
+  const makeMessage = (role, text, timestamp) => {
     const row = document.createElement('div');
     row.className = 'msg msg-' + role;
+    row.dataset.role = role;
     const meta = document.createElement('div');
     meta.className = 'msg-meta';
     const avatar = document.createElement('span');
@@ -110,9 +149,10 @@
     name.textContent = role === 'user' ? 'You' : 'Pi';
     const time = document.createElement('time');
     time.className = 'msg-time';
-    const now = new Date();
-    time.dateTime = now.toISOString();
-    time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const parsed = timestamp ? new Date(timestamp) : new Date();
+    const valid = !Number.isNaN(parsed.getTime());
+    time.dateTime = valid ? parsed.toISOString() : new Date().toISOString();
+    time.textContent = (valid ? parsed : new Date()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     meta.append(avatar, name, time);
     const body = document.createElement('div');
     body.className = 'msg-text';
@@ -138,6 +178,39 @@
   const append = (node) => {
     if (empty) empty.hidden = true;
     transcript.append(node);
+  };
+
+  const renderTurns = (turns) => {
+    const wasNearBottom = nearBottom();
+    const rows = turns.map((turn) => makeMessage(turn.role, turn.text, turn.timestamp));
+    transcript.replaceChildren(...rows);
+    if (!rows.length && empty) {
+      empty.hidden = false;
+      transcript.append(empty);
+    }
+    if (wasNearBottom) scrollToLatest(); else if (rows.length) jump.hidden = false;
+  };
+
+  let refreshing = false;
+  let refreshQueued = false;
+  const refreshTranscript = async () => {
+    if (!autoRefresh) return;
+    if (send.disabled || refreshing) { refreshQueued = true; return; }
+    refreshing = true;
+    try {
+      const response = await fetch('/session/turns', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data && Array.isArray(data.turns)) renderTurns(data.turns);
+    } catch {
+      // A failed refresh is harmless; EventSource reconnects on its own.
+    } finally {
+      refreshing = false;
+      if (refreshQueued) {
+        refreshQueued = false;
+        refreshTranscript();
+      }
+    }
   };
 
   form.addEventListener('submit', async (event) => {
@@ -179,6 +252,7 @@
       if (resetButton) resetButton.disabled = false;
       transcript.setAttribute('aria-busy', 'false');
       if (nearBottom()) scrollToLatest(); else jump.hidden = false;
+      if (refreshQueued) { refreshQueued = false; refreshTranscript(); }
       input.focus();
     }
   });
@@ -216,6 +290,7 @@
           throw new Error((data && data.error) || 'Could not start a new conversation.');
         }
         transcript.replaceChildren();
+        refreshQueued = false;
         if (empty) {
           empty.hidden = false;
           transcript.append(empty);
@@ -231,6 +306,15 @@
         send.disabled = false;
       }
     });
+  }
+
+  if (autoRefresh) {
+    if ('EventSource' in window) {
+      const events = new EventSource('/session/events');
+      events.addEventListener('session-update', () => { refreshTranscript(); });
+    } else {
+      window.setInterval(refreshTranscript, 5000);
+    }
   }
 
   resize();

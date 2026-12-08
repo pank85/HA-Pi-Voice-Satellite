@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}HA FastPath — HA Pi Voice Satellite{% endblock %}
+{% block content %}
+  <h1>HA FastPath</h1>
+  <p class="hint">Home Assistant is optional and never in the audio path. HA FastPath turns simple spoken device commands into Home Assistant service calls; everything else can go to the Pi agent.</p>
+  {% if saved %}
+    <div class="alert alert-ok" role="status">
+      Settings saved. Restart the satellite service to apply changes.
+    </div>
+  {% endif %}
+  {% if error %}
+    <div class="alert alert-err" role="alert">
+      Configuration error: {{ error }}
+    </div>
+  {% endif %}
+  {% if ha_status %}
+    <div class="alert {% if ha_status_error %}alert-err{% else %}alert-ok{% endif %}" role="status">
+      {{ ha_status }}
+    </div>
+  {% endif %}
+
+<section class="card">
+  <h2>How HA FastPath works</h2>
+  <p>A spoken command is handled in three steps, before the Pi agent is involved:</p>
+  <ol>
+    <li>The transcript is matched to an intent keyword (turn on, turn off, open, close, or a cover position).</li>
+    <li>The spoken device name is matched to a cached Home Assistant entity. Matching uses friendly names, entity ids and the entity's Assist aliases.</li>
+    <li>The matching Home Assistant service is called (for example <code>light.turn_on</code> or <code>cover.open_cover</code>), and a short confirmation is spoken.</li>
+  </ol>
+  <div class="grid">
+    <div class="field">
+      <h3>Lite / HA Only</h3>
+      <p class="hint">Only Home Assistant is used. A command that does not match a keyword, or does not resolve to exactly one cached entity, is rejected with a short spoken error instead of being sent to Pi. Requires a Home Assistant URL and long-lived access token.</p>
+    </div>
+    <div class="field">
+      <h3>Enhanced</h3>
+      <p class="hint">HA FastPath is tried first, then unmatched or unresolved commands fall back to the Pi agent. A command that did match but whose Home Assistant service call fails (service or network error) may not fall back, so the turn can fail instead.</p>
+    </div>
+  </div>
+  <p class="hint">The entity cache is a snapshot of Home Assistant. Refresh it after entities or their Assist aliases are added or renamed, otherwise the new names cannot be matched.</p>
+</section>
+
+<form method="post" action="/settings/ha-fastpath" autocomplete="off">
+  <section class="card">
+    <h2>Command routing</h2>
+    <div class="grid">
+      <div class="field">
+        <label for="ha_only">Mode</label>
+        <select id="ha_only" name="ha_only"><option value="true" {% if values.homeassistant.only %}selected{% endif %}>Lite / HA Only</option><option value="false" {% if not values.homeassistant.only %}selected{% endif %}>Enhanced</option></select>
+        <p class="hint">Lite / HA Only rejects unmatched or unresolved commands. Enhanced falls back to the Pi agent for unmatched or unresolved commands; Home Assistant service or network errors may not fall back.</p>
+        <p class="hint">Keep Lite / HA Only only when every spoken command should stay inside Home Assistant.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Spoken keywords</h2>
+    <p class="hint">Comma-separated words that start a device command. Matching also searches each entity's Assist aliases, not only its name. Leave a field empty to disable that keyword set.</p>
+    <div class="grid">
+      <div class="field">
+        <label for="on_words">Turn on</label>
+        <input id="on_words" name="on_words" type="text" value="{{ values.homeassistant.on_words }}">
+        <p class="hint">Starts a turn-on command: the rest of the phrase is the device name. Lights, switches and similar entities get <code>turn_on</code>; covers get <code>open_cover</code> instead.</p>
+        <p class="hint">e.g. άναψε, ανάψτε, άνοιξε, turn on</p>
+      </div>
+      <div class="field">
+        <label for="off_words">Turn off</label>
+        <input id="off_words" name="off_words" type="text" value="{{ values.homeassistant.off_words }}">
+        <p class="hint">Starts a turn-off command for the matched entity. Covers get <code>close_cover</code> instead of <code>turn_off</code>.</p>
+        <p class="hint">e.g. σβήσε, σβήστε, κλείσε, turn off</p>
+      </div>
+      <div class="field">
+        <label for="open_words">Open cover</label>
+        <input id="open_words" name="open_words" type="text" value="{{ values.homeassistant.open_words }}">
+        <p class="hint">Starts a cover command that opens the matched cover.</p>
+        <p class="hint">e.g. ανέβασε, ανεβάστε, open cover</p>
+      </div>
+      <div class="field">
+        <label for="close_words">Close cover</label>
+        <input id="close_words" name="close_words" type="text" value="{{ values.homeassistant.close_words }}">
+        <p class="hint">Starts a cover command that closes the matched cover.</p>
+        <p class="hint">e.g. κατέβασε, κατεβάστε, close cover</p>
+      </div>
+      <div class="field">
+        <label for="generic_words">Generic device words</label>
+        <input id="generic_words" name="generic_words" type="text" value="{{ values.homeassistant.generic_words }}">
+        <p class="hint">Ignored when matching a device name, so a generic word never decides which entity is meant.</p>
+        <p class="hint">Dropped before matching, so «φως βούδα» still finds «Σποτ Βούδας».</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="actions">
+    <span class="hint">Restart the satellite service after saving.</span>
+    <button type="submit">Save HA FastPath settings</button>
+  </div>
+</form>
+
+<section class="card">
+  <h2>Entity cache</h2>
+  <p class="hint">Commands match against the cached entity list. Refresh it after adding or renaming entities in Home Assistant.</p>
+  <p class="hint">The cache also stores Assist aliases read from the entity registry, so refresh after editing aliases too.</p>
+  <div class="actions">
+    <span class="hint">
+      {% if ha_cache.count %}
+        {{ ha_cache.count }} entities cached{% if ha_cache.updated %} · updated {{ ha_cache.updated }}{% endif %}
+      {% else %}
+        No cached entities yet.
+      {% endif %}
+    </span>
+    <form method="post" action="/ha/refresh?next=/ha-fastpath">
+      <button type="submit" class="button-secondary">Refresh HA entities</button>
+    </form>
+  </div>
+</section>
+{% endblock %}

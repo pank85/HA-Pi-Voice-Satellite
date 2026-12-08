@@ -12,7 +12,7 @@ import signal
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 import uvicorn
 from fastapi import FastAPI, Form, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
@@ -182,6 +182,36 @@ def parse_session_turns(log_lines: Sequence[str]) -> list[dict[str, str]]:
     return turns
 
 
+def _session_log_signature(log_path: Path | None) -> tuple[int, int] | None:
+    """Cheap change detector for the shared session log."""
+    if log_path is None:
+        return None
+    try:
+        info = log_path.stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+async def _session_event_stream(
+    request: Request,
+    log_path: Path | None,
+    *,
+    poll_interval: float = 1.0,
+) -> AsyncIterator[str]:
+    """Send an SSE update whenever the shared session log changes."""
+    last = _session_log_signature(log_path)
+    yield "retry: 3000\n\n"
+    while not await request.is_disconnected():
+        await asyncio.sleep(poll_interval)
+        current = _session_log_signature(log_path)
+        if current != last:
+            last = current
+            yield "event: session-update\ndata: refresh\n\n"
+        else:
+            yield ": keep-alive\n\n"
+
+
 def append_session_log(log_path: Path | None, event: str, text: str) -> None:
     """Append one structured session line (prompt/response) to the shared log."""
     if log_path is None:
@@ -252,7 +282,7 @@ _HA_STATUS_MESSAGES = {
     "missing": "Set the Home Assistant URL and token before refreshing.",
 }
 
-_REDIRECT_PAGES = frozenset({"/", "/home-assistant", "/advanced", "/device", "/voices"})
+_REDIRECT_PAGES = frozenset({"/", "/home-assistant", "/ha-fastpath", "/advanced", "/device", "/voices"})
 
 
 def _redirect_base(next_path: str) -> str:
@@ -506,7 +536,7 @@ def create_app(
     async def protect_settings_mutations(request: Request, call_next: Callable) -> Response:
         if request.method == "POST" and request.url.path in {
             "/settings", "/settings/device", "/settings/voice", "/settings/general",
-            "/settings/home-assistant", "/settings/advanced", "/ha/refresh", "/restart",
+            "/settings/home-assistant", "/settings/ha-fastpath", "/settings/advanced", "/ha/refresh", "/restart",
             "/device/flash/prepare", "/device/flash"
         } and _cross_origin(request):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
@@ -593,6 +623,7 @@ def create_app(
         template = {
             "conversation": "settings.html",
             "home-assistant": "home_assistant.html",
+            "ha-fastpath": "ha_fastpath.html",
             "advanced": "advanced.html",
         }[page]
         return templates.TemplateResponse(
@@ -634,6 +665,19 @@ def create_app(
             ha_status=_HA_STATUS_MESSAGES.get(ha),
             ha_status_error=ha in ("failed", "missing"),
             page="home-assistant",
+        )
+
+    @app.get("/ha-fastpath", response_class=HTMLResponse)
+    async def ha_fastpath_page(request: Request, saved: bool = False, ha: str = "") -> Response:
+        values, error = _load_values_for_view(config_file)
+        return _render_settings(
+            request,
+            values=values,
+            saved=saved,
+            error=error,
+            ha_status=_HA_STATUS_MESSAGES.get(ha),
+            ha_status_error=ha in ("failed", "missing"),
+            page="ha-fastpath",
         )
 
     @app.get("/advanced", response_class=HTMLResponse)
@@ -1017,13 +1061,13 @@ def create_app(
                         "output_sample_rate": ("service", "output_sample_rate"),
                         "silence_seconds": ("service", "silence_seconds"),
                         "speech_threshold": ("service", "speech_threshold"), "log_level": ("service", "log_level")},
-            "home-assistant": {"ha_url": ("homeassistant", "url"),
-                               "ha_only": ("homeassistant", "only"),
-                               "on_words": ("homeassistant", "on_words"),
-                               "off_words": ("homeassistant", "off_words"),
-                               "open_words": ("homeassistant", "open_words"),
-                               "close_words": ("homeassistant", "close_words"),
-                               "generic_words": ("homeassistant", "generic_words")},
+            "home-assistant": {"ha_url": ("homeassistant", "url")},
+            "ha-fastpath": {"ha_only": ("homeassistant", "only"),
+                            "on_words": ("homeassistant", "on_words"),
+                            "off_words": ("homeassistant", "off_words"),
+                            "open_words": ("homeassistant", "open_words"),
+                            "close_words": ("homeassistant", "close_words"),
+                            "generic_words": ("homeassistant", "generic_words")},
             "advanced": {"output_sample_rate": ("service", "output_sample_rate"),
                          "silence_seconds": ("service", "silence_seconds"),
                          "speech_threshold": ("service", "speech_threshold"),
@@ -1056,7 +1100,7 @@ def create_app(
                 raise ConfigError(load_error)
             validate_env_values(updates)
             validate_env_values(runtime_updates)
-            if scope in {"general", "device", "voice", "home-assistant"}:
+            if scope in {"general", "device", "voice", "home-assistant", "ha-fastpath"}:
                 # The satellite entrypoint loads only secrets from the env file.
                 file_secrets = read_env_values(env_file)
                 token = file_secrets.get("HASS_TOKEN", os.environ.get("HASS_TOKEN", ""))
@@ -1072,15 +1116,16 @@ def create_app(
                 return await _render_device(request, values=values, error=str(exc), status_code=422)
             if scope == "voice":
                 return await _render_voices(request, values=values, error=str(exc), status_code=422)
-            if scope == "home-assistant":
+            if scope in {"home-assistant", "ha-fastpath"}:
                 return _render_settings(request, values=values, error=str(exc), status_code=422,
-                                        page="home-assistant")
+                                        page=scope)
             if scope == "advanced":
                 return _render_settings(request, values=values, error=str(exc), status_code=422,
                                         page="advanced")
             return _render_settings(request, values=values, error=str(exc), status_code=422)
         return RedirectResponse(url={"device": "/device?saved=1", "voice": "/voices?saved=1",
                                      "general": "/?saved=1", "home-assistant": "/home-assistant?saved=1",
+                                     "ha-fastpath": "/ha-fastpath?saved=1",
                                      "advanced": "/advanced?saved=1"}[scope], status_code=303,
                                 headers=_NO_STORE_HEADERS)
 
@@ -1231,6 +1276,19 @@ def create_app(
             "status.html",
             context,
             headers=_NO_STORE_HEADERS,
+        )
+
+    @app.get("/session/turns")
+    async def session_turns() -> JSONResponse:
+        turns = parse_session_turns(_get_logs(MAX_LOG_LINES))[-20:]
+        return JSONResponse({"turns": turns}, headers=_NO_STORE_HEADERS)
+
+    @app.get("/session/events")
+    async def session_events(request: Request) -> Response:
+        return StreamingResponse(
+            _session_event_stream(request, resolved_log_path),
+            media_type="text/event-stream",
+            headers={**_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
         )
 
     @app.get("/logs", response_class=HTMLResponse)

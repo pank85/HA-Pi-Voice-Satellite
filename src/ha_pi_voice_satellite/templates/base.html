@@ -615,6 +615,118 @@
     @keyframes typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.5; } 30% { transform: translateY(-3px); opacity: 1; } }
     @keyframes spin { to { transform: rotate(360deg); } }
 
+    /* Conversation view switch */
+    .chat-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem 0.8rem; }
+    .chat-view-switch {
+      display: inline-flex;
+      gap: 0.15rem;
+      padding: 0.18rem;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--bg-soft);
+    }
+    .chat-view-switch .chat-view-option {
+      min-height: 38px;
+      padding: 0.3rem 0.8rem;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 750;
+      letter-spacing: 0.02em;
+      box-shadow: none;
+    }
+    .chat-view-switch .chat-view-option:hover {
+      color: var(--text);
+      background: rgba(125, 211, 252, 0.08);
+      filter: none;
+      transform: none;
+      box-shadow: none;
+    }
+    .chat-view-switch .chat-view-option[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--text);
+      box-shadow: inset 0 0 0 1px rgba(125, 211, 252, 0.35);
+    }
+
+    /* Terminal presentation of the same conversation transcript */
+    .terminal-chrome {
+      display: none;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 0.5rem 0.85rem;
+      border: 1px solid var(--border);
+      border-bottom: 0;
+      border-radius: 14px 14px 0 0;
+      background: linear-gradient(180deg, #142a40, #0c1d2f);
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.78rem;
+    }
+    .chat-card.terminal-mode .terminal-chrome { display: flex; }
+    .terminal-dots { display: inline-flex; gap: 0.3rem; }
+    .terminal-dots span { width: 0.6rem; height: 0.6rem; border-radius: 999px; background: #f87171; }
+    .terminal-dots span:nth-child(2) { background: #fbbf24; }
+    .terminal-dots span:nth-child(3) { background: #34d399; }
+    .terminal-title { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .chat-card.terminal-mode .chat {
+      gap: 0.65rem;
+      padding: 0.9rem 1rem 1rem;
+      border-radius: 0 0 14px 14px;
+      background: #04101c;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.86rem;
+      line-height: 1.55;
+      box-shadow: inset 0 1px 0 rgba(125, 211, 252, 0.04);
+    }
+    .chat-card.terminal-mode .chat .msg {
+      max-width: 100%;
+      gap: 0.15rem;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: none;
+      box-shadow: none;
+      color: #d9edf9;
+    }
+    .chat-card.terminal-mode .msg-meta {
+      gap: 0.5rem;
+      color: #86a3ba;
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      text-transform: none;
+    }
+    .chat-card.terminal-mode .chat .msg-user .msg-meta,
+    .chat-card.terminal-mode .chat .msg-assistant .msg-meta { color: #86a3ba; }
+    .chat-card.terminal-mode .avatar { display: none; }
+    .chat-card.terminal-mode .msg-time { opacity: 0.8; }
+    .chat-card.terminal-mode .msg-text {
+      color: #d9edf9;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .chat-card.terminal-mode .msg .msg-text::before {
+      display: block;
+      margin-bottom: 0.05rem;
+      font-weight: 750;
+    }
+    .chat-card.terminal-mode .msg-user .msg-text::before { content: "you@satellite:~$"; color: var(--accent); }
+    .chat-card.terminal-mode .msg-assistant .msg-text::before { content: "pi>"; color: #6ee7b7; }
+    .chat-card.terminal-mode .typing { padding: 0; border: 0; background: none; }
+    .chat-card.terminal-mode .typing::before { content: "pi>"; color: #6ee7b7; font-weight: 750; }
+    .chat-card.terminal-mode .chat-empty {
+      margin: 0;
+      max-width: none;
+      color: #86a3ba;
+      font-family: inherit;
+      font-size: inherit;
+      text-align: left;
+    }
+    .chat-card.terminal-mode .chat-empty::before { content: "# "; }
+
     .sr-only {
       position: absolute;
       width: 1px;
@@ -652,6 +764,8 @@
       .actions button, .actions .button { width: 100%; }
       .chat .msg { max-width: 100%; }
       .chat-head { flex-direction: column; }
+      .chat-head-actions { width: 100%; flex-direction: column; align-items: stretch; }
+      .chat-view-switch { align-self: flex-start; }
       .chat-head .reset-form, .chat-head .reset-form button { width: 100%; }
       .chat-composer textarea { min-width: 0; }
       .control-form .field { flex-basis: 100%; }
@@ -664,7 +778,7 @@
     <h1>HA Pi Voice Satellite</h1>
     <nav aria-label="Main navigation">
       <a href="/status" class="{% if active_page == 'status' %}active{% endif %}" {% if active_page == 'status' %}aria-current="page"{% endif %}>Main</a>
-      {% set settings_pages = ['conversation', 'speech', 'satellite', 'home-assistant', 'advanced', 'logs'] %}
+      {% set settings_pages = ['conversation', 'speech', 'satellite', 'home-assistant', 'ha-fastpath', 'advanced', 'logs'] %}
       <details class="nav-menu{% if active_page in settings_pages %} active{% endif %}">
         <summary>Settings</summary>
         <div class="nav-submenu">
@@ -672,6 +786,7 @@
           <a href="/voices" class="{% if active_page == 'speech' %}active{% endif %}" {% if active_page == 'speech' %}aria-current="page"{% endif %}>Speech</a>
           <a href="/device" class="{% if active_page == 'satellite' %}active{% endif %}" {% if active_page == 'satellite' %}aria-current="page"{% endif %}>Satellite</a>
           <a href="/home-assistant" class="{% if active_page == 'home-assistant' %}active{% endif %}" {% if active_page == 'home-assistant' %}aria-current="page"{% endif %}>Home Assistant</a>
+          <a href="/ha-fastpath" class="{% if active_page == 'ha-fastpath' %}active{% endif %}" {% if active_page == 'ha-fastpath' %}aria-current="page"{% endif %}>HA FastPath</a>
           <a href="/advanced" class="{% if active_page == 'advanced' %}active{% endif %}" {% if active_page == 'advanced' %}aria-current="page"{% endif %}>Advanced</a>
           <a href="/logs" class="{% if active_page == 'logs' %}active{% endif %}" {% if active_page == 'logs' %}aria-current="page"{% endif %}>Logs</a>
         </div>

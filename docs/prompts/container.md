@@ -116,7 +116,8 @@ the human to paste them into chat.
      preview.
    - **Settings** (`/`): conversation mode, Pi agent URL, reply language,
      system prompt, LLM URL/model/API key and web-search keys.
-   - **Home Assistant** (`/home-assistant`): HA URL/token, HA-only mode and
+   - **Home Assistant** (`/home-assistant`): HA URL and long-lived token.
+   - **HA FastPath** (`/ha-fastpath`): HA-only mode, spoken keywords and
      entity refresh.
    - **Advanced** (`/advanced`): audio, service and low-level runtime settings.
 

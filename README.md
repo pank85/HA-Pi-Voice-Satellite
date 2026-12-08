@@ -101,12 +101,13 @@ the volume and its backups.
   voices, and voice preview.
 - **Settings** (`/`): conversation mode, Pi agent URL, reply language, system
   prompt, LLM URL/model/API key and web-search keys.
-- **Home Assistant** (`/home-assistant`): optional HA URL/token, HA-only mode
-  and the entity-cache refresh action.
+- **Home Assistant** (`/home-assistant`): optional HA URL and long-lived
+  access token.
+- **HA FastPath** (`/ha-fastpath`): HA-only mode, spoken keyword sets and the
+  entity-cache refresh action.
 - **Advanced** (`/advanced`): audio, service and other low-level runtime
   settings.
-- **Status** (`/status`): service status, the shared conversation (with a
-  "New conversation" reset that starts a fresh Pi session), and logs.
+- **Status** (`/status`): service status, the shared conversation (live-updated, with Chat/Terminal views and a "New conversation" reset that starts a fresh Pi session), and logs.
 
 Each settings form merges its own fields into the existing configuration;
 omitted fields and blank secrets are preserved. Validation failures do not save
@@ -148,7 +149,7 @@ and Assist aliases (read from the HA entity registry over the WebSocket API;
 names only if that is unavailable). The entity list is cached in
 `ha_entities.json` next to `satellite.toml`, refreshed in the background after
 an hour (a turn always answers from the old cache and never waits for HA) and
-on demand from the Settings page. A failed refresh keeps serving the stale
+on demand from the HA FastPath page. A failed refresh keeps serving the stale
 cache. The keyword sets (`on_words`, `off_words`, `open_words`, `close_words`,
 `generic_words` in `[homeassistant]`, editable in the UI) replace the built-in
 Greek/English defaults when set.
