@@ -1,6 +1,6 @@
 ---
 name: ha-pi-voice-satellite
-description: Use when setting up or debugging an ESPHome voice satellite (Voice PE) bridged to an embedded Pi agent with durable sessions.
+description: Use when setting up, configuring or debugging an ESPHome voice satellite (Voice PE) bridged to an embedded Pi agent with durable sessions, including the Pi terminal, providers and the HA fast path.
 ---
 
 # ha-pi-voice-satellite
@@ -11,6 +11,7 @@ STT (Wyoming whisper or HTTP) -> optional HA fast path -> embedded Pi agent
 Home Assistant in the audio or conversation loop.
 
 ## Layout of the repo
+- Repository: <https://github.com/pank85/HA-Pi-Voice-Satellite> - check `README.md`, `docs/`, `install/` and `firmware/` there for the current project state.
 - Service source: `src/ha_pi_voice_satellite/`; tests: `.venv/bin/python -m pytest`
 - Firmware: `firmware/` with its own `.venv` (ESPHome) and a gitignored `secrets.yaml`
 - Stock firmware backup: `firmware/stock/`
@@ -124,6 +125,23 @@ Home Assistant in the audio or conversation loop.
   `docker compose up -d whisper >/dev/null 2>&1; echo up=$?`, then poll
   `docker logs --tail 3 whisper` for `Ready`.
 
+## Pi terminal, providers and models
+- **Status → Terminal** runs `pi --no-session; exec sh` in `/data`: a real PTY Pi CLI, not a chat box. Exit Pi (`/quit` or Ctrl-D) and the same terminal becomes a shell; run `pi` to start again.
+- Agent directory is `/config/pi-agent` (`PI_CODING_AGENT_DIR`), shared with the embedded agent: `settings.json`, `models.json`, `auth.json`, `skills/`. It is persisted by the `pi-config` volume or a host `PI_CONFIG_DIR`.
+- `/login [provider]` connects any provider Pi supports (OAuth or API key), `/logout` removes it, `/model [provider/model]` selects a model, `/scoped-models` configures interactive cycling. Credentials land in `auth.json` (mode 600); never commit it.
+- Headless/remote OAuth: paste the final redirect URL or authorization code back into Pi when asked.
+- API-key env vars must exist before Pi starts: exit Pi, `export ANTHROPIC_API_KEY=...`, then `pi`. Compose `.env` values are inherited by the terminal. Common: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`.
+- OpenAI-compatible/custom endpoints: edit `/config/pi-agent/models.json` (`baseUrl`, `api`, `apiKey`, `models`); `/model` reloads it. Use a Pi provider extension only for custom auth or an unsupported wire protocol. Pi docs: <https://github.com/earendil-works/pi/tree/main/packages/pi-coding-agent/docs>
+- The UI's LLM settings own the `openai-compatible` provider and refresh it from `LLM_URL`/`LLM_MODEL`/`LLM_API_KEY` at startup. `prepare_pi_cli_config` preserves a different default provider selected in the terminal; do not overwrite it.
+- Terminal `/model` does **not** change voice replies: the embedded agent always uses `LLM_*`. Change UI Settings and restart for voice.
+- Full user doc: `docs/pi-terminal.md`.
+
+## HA fast path
+- Simple HA commands are matched and sent over REST before the agent, because an LLM turn can take seconds. Unparsed/unresolved commands fall through; an HA HTTP/service error can fail the turn.
+- `HASS_URL` + `HASS_TOKEN` enable it (Device/Home Assistant page); `HASS_ONLY=true` disables the agent and returns a fixed not-understood reply for unmatched text.
+- Keyword sets are `[homeassistant] on_words/off_words/open_words/close_words/generic_words`, editable on the HA FastPath page; they replace the built-in Greek/English defaults when set.
+- Entity matching uses friendly names, entity ids and Assist aliases from the HA registry. The cache details are in the next section.
+
 ## Home Assistant entity cache
 - Shared cache file: `ha_entities.json` next to `satellite.toml`
   (`dirname(CONFIG_PATH)/ha_entities.json`, i.e. `/config/ha_entities.json` in
@@ -150,8 +168,9 @@ noisy room; raise `SPEECH_THRESHOLD` rather than assuming the VAD is broken.
 
 ## Docs discipline
 Entry points that must stay in sync with any setting change: `README.md`,
-`INSTALL.md`, `firmware/README.md`, `deploy/docker-compose.yml`. Update them in
-the same change as the tuning value (OUTPUT_SAMPLE_RATE, whisper model, piper
-length-scale) - a stale INSTALL.md is worse than none, because the next agent
-follows it blindly. Firmware `secrets.yaml` stays gitignored; ship
-`firmware/secrets.example.yaml`.
+`INSTALL.md`, `docs/deployment.md`, `docs/web-ui.md`, `docs/configuration.md`,
+`docs/pi-terminal.md`, `firmware/README.md`, `deploy/docker-compose.yml`,
+`install/` and the Compose examples. Update them in the same change as the
+tuning value (OUTPUT_SAMPLE_RATE, whisper model, piper length-scale) - a stale
+INSTALL.md is worse than none, because the next agent follows it blindly.
+Firmware `secrets.yaml` stays gitignored; ship `firmware/secrets.example.yaml`.

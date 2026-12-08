@@ -59,8 +59,11 @@ logs:
 
 The Status page also has a real terminal (Terminal tab) running the Pi CLI in
 the app container. Use it to connect providers with `/login` and switch models
-with `/model`; the embedded agent picks up the new model when it restarts. The
-terminal is an administrative shell, so keep the UI on a trusted network.
+with `/model`. These changes apply to the CLI; voice replies use the embedded
+agent's `LLM_*` settings, so change those in the UI and restart for voice. Exit
+Pi to get a shell in the container. The terminal is an administrative shell, so
+keep the UI on a trusted network. See `docs/pi-terminal.md` for the full
+provider guide.
 
 The UI and the embedded services share `/config/satellite.toml` (non-secret
 settings) and `/config/.env` (secrets and Pi runtime settings, mode `0600`) in a
