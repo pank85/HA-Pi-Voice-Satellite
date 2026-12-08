@@ -155,6 +155,23 @@ class PreparePiCliConfigTests(unittest.TestCase):
             self.assertEqual(settings['theme'], 'dark')
             self.assertEqual(settings['defaultModel'], 'other-model')
 
+    def test_preserves_provider_selected_in_terminal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            agent_dir = root / 'pi-agent'
+            agent_dir.mkdir()
+            (agent_dir / 'settings.json').write_text(json.dumps({
+                'defaultProvider': 'anthropic',
+                'defaultModel': 'claude-sonnet',
+            }))
+            entrypoint.prepare_pi_cli_config(self._env(
+                root, LLM_URL='http://llm.example/v1', LLM_MODEL='ui-model'))
+            models = json.loads((agent_dir / 'models.json').read_text())
+            self.assertIn('openai-compatible', models['providers'])
+            settings = json.loads((agent_dir / 'settings.json').read_text())
+            self.assertEqual(settings['defaultProvider'], 'anthropic')
+            self.assertEqual(settings['defaultModel'], 'claude-sonnet')
+
     def test_noop_without_llm_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -105,8 +105,11 @@ def prepare_pi_cli_config(env: dict[str, str]) -> None:
 
     settings_path = agent_dir / 'settings.json'
     settings = read_json_object(settings_path)
-    settings['defaultProvider'] = 'openai-compatible'
-    settings['defaultModel'] = model
+    # Keep a provider the user chose in the terminal. Refresh the default only
+    # when it is unset or still the UI-managed OpenAI-compatible provider.
+    if settings.get('defaultProvider') in (None, '', 'openai-compatible'):
+        settings['defaultProvider'] = 'openai-compatible'
+        settings['defaultModel'] = model
     write_json_object(settings_path, settings)
 
 
