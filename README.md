@@ -34,8 +34,10 @@ docker compose -f deploy/docker-compose.yml logs -f app
 Open `http://127.0.0.1:8080` on the Docker host. The image is published on
 Docker Hub as `pank85/ha-pi-voice-satellite:latest`.
 
-For minimal and advanced Compose examples, or an LLM-driven installation
-prompt, see `install/`.
+Prefer to let an agent do the setup? Paste
+[`install/INSTALL_PROMPT.md`](install/INSTALL_PROMPT.md) into your LLM/agent and
+let it handle the Compose file, speech choice and firmware guidance. Minimal and
+advanced Compose examples are in [`install/`](install/).
 
 ## After it is up, the AI can configure it
 
