@@ -46,6 +46,10 @@ docker compose -f deploy/docker-compose.yml up -d --build
 docker compose -f deploy/docker-compose.yml logs -f app
 ```
 
+Published images are available on Docker Hub as
+`pank85/ha-pi-voice-satellite` (`latest`); Compose builds the same tag locally
+unless you pull it first.
+
 For an AI-assisted or step-by-step bring-up, follow
 `docs/prompts/container.md`.
 

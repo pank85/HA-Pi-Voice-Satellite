@@ -3,7 +3,7 @@ name: pi-voice-satellite
 # Speech-to-text and text-to-speech are external Wyoming services on the host.
 services:
   app:
-    image: pi-voice-satellite:local
+    image: pank85/ha-pi-voice-satellite:latest
     build:
       context: ..
     env_file:

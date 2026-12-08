@@ -10,7 +10,7 @@ permissions:
 
 # Serialize runs on each ref to avoid concurrent publication of :latest.
 concurrency:
-  group: ha-satellite-overload-${{ github.ref }}
+  group: ha-pi-voice-satellite-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           test -n "$DOCKERHUB_USER" && test -n "$DOCKERHUB_TOKEN" || { echo 'Docker Hub credentials are required' >&2; exit 1; }
           echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
-          image=pank85/ha-satellite-overload
+          image=pank85/ha-pi-voice-satellite
           short=${SHA:0:8}
           docker build --platform linux/amd64 -t "$image:$short" -t "$image:latest" .
           for tag in "$short" latest; do docker push "$image:$tag"; done
