@@ -59,6 +59,93 @@ function respondStates(res) {
   res.end(JSON.stringify(STATES));
 }
 
+// Minimal WebSocket stand-in for the Home Assistant entity registry handshake.
+class FakeWebSocket {
+  static instances = [];
+
+  static registry = { 'light.kitchen': ['new alias'], 'switch.pump': [] };
+
+  constructor(url) {
+    this.url = url;
+    this.sent = [];
+    this.listeners = new Map();
+    this.greeted = false;
+    this.closed = false;
+    FakeWebSocket.instances.push(this);
+  }
+
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+    if (type === 'message' && !this.greeted) {
+      this.greeted = true;
+      queueMicrotask(() => this.emit('message', { data: JSON.stringify({ type: 'auth_required' }) }));
+    }
+  }
+
+  emit(type, event) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+
+  send(raw) {
+    const message = JSON.parse(raw);
+    this.sent.push(message);
+    queueMicrotask(() => {
+      if (message.type === 'auth') {
+        this.emit('message', { data: JSON.stringify({ type: 'auth_ok' }) });
+      } else if (message.type === 'config/entity_registry/list') {
+        this.emit('message', {
+          data: JSON.stringify({
+            id: message.id,
+            type: 'result',
+            success: true,
+            result: Object.keys(FakeWebSocket.registry).map((entity_id) => ({ entity_id })),
+          }),
+        });
+      } else if (message.type === 'config/entity_registry/get') {
+        this.emit('message', {
+          data: JSON.stringify({
+            id: message.id,
+            type: 'result',
+            success: true,
+            result: {
+              entity_id: message.entity_id,
+              aliases: FakeWebSocket.registry[message.entity_id] ?? [],
+            },
+          }),
+        });
+      }
+    });
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+// A socket that cannot reach the registry, used to check the cached-alias fallback.
+class OfflineWebSocket {
+  constructor() {
+    this.listeners = new Map();
+  }
+
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+    if (type === 'message') {
+      queueMicrotask(() => {
+        for (const errorListener of this.listeners.get('error') ?? []) errorListener({});
+      });
+    }
+  }
+
+  send() {}
+
+  close() {}
+}
+
 test('requires both a valid URL and a token', () => {
   assert.equal(createHomeAssistant({}), null);
   assert.equal(createHomeAssistant({ HASS_URL: 'http://ha.local:8123' }), null);
@@ -131,7 +218,10 @@ test('refresh fetches states and atomically rewrites the cache', async () => {
       entities: [{ entity_id: 'light.kitchen', friendly_name: 'Old name', domain: 'light', aliases: ['counter light'] }],
     }));
     await withServer((req, res) => respondStates(res), async (url, requests) => {
-      const client = createHomeAssistant({ HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath });
+      const client = createHomeAssistant(
+        { HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath },
+        { webSocket: OfflineWebSocket },
+      );
       const text = await runHomeAssistant(client, { action: 'list_entities', refresh: true });
       assert.match(text, /light\.kitchen \(Kitchen\)/);
       assert.equal(requests.length, 1);
@@ -153,6 +243,37 @@ test('refresh fetches states and atomically rewrites the cache', async () => {
       const searched = await runHomeAssistant(client, { action: 'search_entities', query: 'kitchen' });
       assert.match(searched, /light\.kitchen/);
       assert.equal(requests.length, 1);
+    });
+  });
+});
+
+test('refresh replaces cached aliases with the entity registry', async () => {
+  await withTempDir(async (directory) => {
+    const cachePath = join(directory, 'ha_entities.json');
+    writeFileSync(cachePath, JSON.stringify({
+      updated_at: 1,
+      entities: [{ entity_id: 'light.kitchen', friendly_name: 'Kitchen', domain: 'light', aliases: ['old alias'] }],
+    }));
+    FakeWebSocket.instances.length = 0;
+    await withServer((req, res) => respondStates(res), async (url) => {
+      const client = createHomeAssistant(
+        { HASS_URL: url, HASS_TOKEN: 'secret', HA_ENTITIES_CACHE: cachePath },
+        { webSocket: FakeWebSocket },
+      );
+      await runHomeAssistant(client, { action: 'list_entities', refresh: true });
+      const socket = FakeWebSocket.instances[0];
+      assert.equal(socket.url, `${url.replace(/^http/, 'ws')}/api/websocket`);
+      assert.deepEqual(socket.sent[0], { type: 'auth', access_token: 'secret' });
+      assert.deepEqual(socket.sent[1], { id: 1, type: 'config/entity_registry/list' });
+      assert.deepEqual(socket.sent.slice(2).map((message) => message.entity_id).sort(),
+        ['light.kitchen', 'switch.pump']);
+      const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
+      assert.deepEqual(cache.entities.find((entity) => entity.entity_id === 'light.kitchen').aliases,
+        ['new alias']);
+      assert.deepEqual(cache.entities.find((entity) => entity.entity_id === 'switch.pump').aliases, []);
+      const found = await runHomeAssistant(client, { action: 'search_entities', query: 'new alias' });
+      assert.match(found, /light\.kitchen/);
+      assert.equal(socket.closed, true);
     });
   });
 });

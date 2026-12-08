@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 
 const TIMEOUT_MS = 10000;
+const REGISTRY_TIMEOUT_MS = 15000;
 const MAX_OUTPUT = 12000;
 const MAX_ENTITIES = 200;
 const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
@@ -87,13 +88,105 @@ function writeEntityCache(path, entities) {
   }
 }
 
+// The entity registry lives behind HA's WebSocket API; REST states carry no aliases.
+function websocketUrl(rawUrl) {
+  const url = new URL(rawUrl);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/websocket`;
+  url.search = '';
+  url.hash = '';
+  return url.toString();
+}
+
+function registryAliases(root, token, WebSocketImpl = globalThis.WebSocket) {
+  return new Promise((resolve, reject) => {
+    if (typeof WebSocketImpl !== 'function') {
+      reject(new Error('WebSocket unavailable'));
+      return;
+    }
+    const socket = new WebSocketImpl(websocketUrl(root));
+    const aliases = new Map();
+    const pending = new Map();
+    let nextId = 2;
+    let settled = false;
+    let timer;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {
+        // Closing an already closed socket is harmless.
+      }
+      if (error) reject(error);
+      else resolve(aliases);
+    };
+    timer = setTimeout(() => finish(new Error('timeout')), REGISTRY_TIMEOUT_MS);
+    const send = (message) => socket.send(JSON.stringify(message));
+    socket.addEventListener('message', (event) => {
+      let message;
+      try {
+        message = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (message.type === 'auth_required') {
+        send({ type: 'auth', access_token: token });
+      } else if (message.type === 'auth_invalid') {
+        finish(new Error('authentication failed'));
+      } else if (message.type === 'auth_ok') {
+        send({ id: 1, type: 'config/entity_registry/list' });
+      } else if (message.type === 'result' && message.id === 1) {
+        if (!message.success) {
+          finish(new Error('registry list failed'));
+          return;
+        }
+        const ids = (Array.isArray(message.result) ? message.result : [])
+          .map((entry) => entry?.entity_id)
+          .filter((id) => typeof id === 'string' && id);
+        if (ids.length === 0) {
+          finish(null);
+          return;
+        }
+        for (const id of ids) {
+          const requestId = nextId++;
+          pending.set(requestId, id);
+          send({ id: requestId, type: 'config/entity_registry/get', entity_id: id });
+        }
+      } else if (message.type === 'result' && pending.has(message.id)) {
+        const entityId = pending.get(message.id);
+        pending.delete(message.id);
+        const values = message.success && Array.isArray(message.result?.aliases)
+          ? message.result.aliases
+          : [];
+        const clean = values.filter((alias) => typeof alias === 'string' && alias.trim());
+        if (clean.length) aliases.set(entityId, clean);
+        if (pending.size === 0) finish(null);
+      }
+    });
+    socket.addEventListener('error', () => finish(new Error('registry request failed')));
+    socket.addEventListener('close', () => {
+      if (!settled) finish(new Error('registry connection closed'));
+    });
+  });
+}
+
 // Serves the shared cache; fetches /api/states only when it is unusable or refresh is asked for.
 async function cachedEntities(client, refresh) {
   const cached = readEntityCache(client.cachePath);
   if (cached && !refresh) return cached.entities;
   const states = await client.states();
-  // REST states carry no Assist aliases, so keep the ones already cached by the satellite.
-  const aliases = new Map((cached?.entities ?? []).map((entity) => [entity.entity_id, entity.aliases]));
+  // REST states carry no Assist aliases, so merge the registry when it is reachable.
+  let aliases = new Map((cached?.entities ?? []).map((entity) => [entity.entity_id, entity.aliases]));
+  if (refresh) {
+    try {
+      const registry = await client.registryAliases();
+      if (registry) aliases = registry;
+    } catch {
+      // Keep the aliases already cached when the registry request fails.
+    }
+  }
   const entities = (Array.isArray(states) ? states : [])
     .map((item) => toEntity(item, aliases.get(item?.entity_id) ?? []))
     .filter(Boolean);
@@ -102,7 +195,7 @@ async function cachedEntities(client, refresh) {
 }
 
 // Returns a small Home Assistant REST client, or null when HA is not configured.
-export function createHomeAssistant(env = process.env) {
+export function createHomeAssistant(env = process.env, options = {}) {
   const rawUrl = typeof env.HASS_URL === 'string' ? env.HASS_URL.trim() : '';
   const token = typeof env.HASS_TOKEN === 'string' ? env.HASS_TOKEN.trim() : '';
   if (!rawUrl || !token) return null;
@@ -132,6 +225,7 @@ export function createHomeAssistant(env = process.env) {
 
   return {
     cachePath: entityCachePath(env),
+    registryAliases: () => registryAliases(root, token, options.webSocket),
     config: () => request('/api/config'),
     states: () => request('/api/states'),
     state: (entityId) => request(`/api/states/${encodeURIComponent(entityId)}`),

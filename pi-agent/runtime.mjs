@@ -85,7 +85,7 @@ export async function openConversation({
                 service: { type: 'string', description: 'Service name for call_service, e.g. turn_on' },
                 entity_id: { type: 'string', description: 'Target entity for get_state or call_service' },
                 query: { type: 'string', description: 'Search text for search_entities, matched against entity id, name and aliases' },
-                refresh: { type: 'boolean', description: 'Refetch entity IDs from Home Assistant and rewrite the local cache' },
+                refresh: { type: 'boolean', description: 'Refetch entities and Assist aliases from Home Assistant and rewrite the local cache' },
                 data: { type: 'object', description: 'Extra service data for call_service' },
               },
               required: ['action'],
