@@ -18,6 +18,7 @@ settings change without restarting the whole container.
 Secrets are parsed from ENV_FILE, never executed, and only allowlisted keys
 are exported.
 """
+import json
 import os
 import signal
 import subprocess
@@ -26,6 +27,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ha_pi_voice_satellite.config import _ALLOWED_SECRET_ENV_KEYS, read_env_values
 
@@ -63,11 +65,75 @@ def resolve_env(environ: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def prepare_pi_cli_config(env: dict[str, str]) -> None:
+    """Expose the configured LLM_* endpoint to the Pi CLI in the terminal."""
+    url = env.get('LLM_URL', '').strip()
+    model = env.get('LLM_MODEL', '').strip()
+    if not url or not model:
+        return
+    parsed = urlsplit(url)
+    if (parsed.scheme not in ('http', 'https') or not parsed.netloc
+            or parsed.username or parsed.password or parsed.query or parsed.fragment):
+        return
+    api_key = env.get('LLM_API_KEY', '').strip()
+    agent_dir = Path(env.get('PI_CODING_AGENT_DIR') or DEFAULTS['PI_CODING_AGENT_DIR'])
+    agent_dir.mkdir(parents=True, exist_ok=True)
+
+    models_path = agent_dir / 'models.json'
+    models = read_json_object(models_path)
+    providers = models.get('providers')
+    if not isinstance(providers, dict):
+        providers = {}
+        models['providers'] = providers
+    providers['openai-compatible'] = {
+        'name': 'OpenAI-compatible',
+        'baseUrl': url.rstrip('/'),
+        'api': 'openai-completions',
+        'apiKey': '$LLM_API_KEY' if api_key else 'unused',
+        'authHeader': bool(api_key),
+        'models': [{
+            'id': model,
+            'name': model,
+            'reasoning': False,
+            'input': ['text'],
+            'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0},
+            'contextWindow': 128000,
+            'maxTokens': 4096,
+        }],
+    }
+    write_json_object(models_path, models)
+
+    settings_path = agent_dir / 'settings.json'
+    settings = read_json_object(settings_path)
+    settings['defaultProvider'] = 'openai-compatible'
+    settings['defaultModel'] = model
+    write_json_object(settings_path, settings)
+
+
+def read_json_object(path: Path) -> dict[str, object]:
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json_object(path: Path, data: dict[str, object]) -> None:
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
 def prepare_config(env: dict[str, str], *, example_path: Path | None = None) -> None:
     for key in ('CONFIG_PATH', 'ENV_FILE', 'LOG_FILE', 'STATUS_FILE', 'SATELLITE_PID_FILE'):
         Path(env[key]).parent.mkdir(parents=True, exist_ok=True)
     for key in ('PI_CODING_AGENT_DIR', 'PI_SESSION_DIR', 'PI_WORKSPACE'):
         Path(env[key]).mkdir(parents=True, exist_ok=True)
+    cli_env = dict(env)
+    if env.get('ENV_FILE'):
+        file_values = read_env_values(Path(env['ENV_FILE']))
+        for key in ('LLM_URL', 'LLM_MODEL', 'LLM_API_KEY'):
+            if file_values.get(key):
+                cli_env[key] = file_values[key]
+    prepare_pi_cli_config(cli_env)
     config_path = Path(env['CONFIG_PATH'])
     if config_path.exists():
         return

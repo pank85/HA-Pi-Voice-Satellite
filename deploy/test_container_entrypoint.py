@@ -1,5 +1,6 @@
 """Run with PYTHONPATH=src python3 -m unittest discover -s deploy -p 'test_*.py'."""
 import importlib.util
+import json
 import tempfile
 import threading
 import unittest
@@ -75,6 +76,25 @@ class PrepareConfigTests(unittest.TestCase):
             for key in ('PI_CODING_AGENT_DIR', 'PI_SESSION_DIR', 'PI_WORKSPACE'):
                 self.assertTrue(Path(env[key]).is_dir())
 
+    def test_configures_pi_cli_from_env_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._env(root)
+            env['LLM_MODEL'] = 'from-env'
+            Path(env['ENV_FILE']).parent.mkdir(parents=True)
+            Path(env['ENV_FILE']).write_text(
+                'LLM_URL=http://llm.example/v1\nLLM_MODEL=from-file\nLLM_API_KEY=secret\n')
+            example = root / 'example.toml'
+            example.write_text('')
+            entrypoint.prepare_config(env, example_path=example)
+            agent_dir = Path(env['PI_CODING_AGENT_DIR'])
+            models = json.loads((agent_dir / 'models.json').read_text())
+            provider = models['providers']['openai-compatible']
+            self.assertEqual(provider['baseUrl'], 'http://llm.example/v1')
+            self.assertEqual(provider['models'][0]['id'], 'from-file')
+            settings = json.loads((agent_dir / 'settings.json').read_text())
+            self.assertEqual(settings['defaultModel'], 'from-file')
+
     def test_keeps_existing_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -86,6 +106,60 @@ class PrepareConfigTests(unittest.TestCase):
             example.write_text('whisper = "tcp://127.0.0.1:10300"\n')
             entrypoint.prepare_config(env, example_path=example)
             self.assertEqual(config.read_text(), 'custom = true\n')
+
+
+class PreparePiCliConfigTests(unittest.TestCase):
+    def _env(self, root, **extra):
+        env = {'PI_CODING_AGENT_DIR': str(root / 'pi-agent')}
+        env.update(extra)
+        return env
+
+    def test_registers_llm_provider_and_default_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = self._env(
+                root,
+                LLM_URL='https://llm.example/v1/',
+                LLM_MODEL='my-model',
+                LLM_API_KEY='secret',
+            )
+            entrypoint.prepare_pi_cli_config(env)
+            models = json.loads((root / 'pi-agent' / 'models.json').read_text())
+            provider = models['providers']['openai-compatible']
+            self.assertEqual(provider['baseUrl'], 'https://llm.example/v1')
+            self.assertEqual(provider['api'], 'openai-completions')
+            self.assertEqual(provider['apiKey'], '$LLM_API_KEY')
+            self.assertTrue(provider['authHeader'])
+            self.assertEqual(provider['models'][0]['id'], 'my-model')
+            settings = json.loads((root / 'pi-agent' / 'settings.json').read_text())
+            self.assertEqual(settings['defaultProvider'], 'openai-compatible')
+            self.assertEqual(settings['defaultModel'], 'my-model')
+
+    def test_merges_existing_provider_and_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            agent_dir = root / 'pi-agent'
+            agent_dir.mkdir()
+            (agent_dir / 'models.json').write_text(json.dumps({
+                'providers': {'other': {'baseUrl': 'https://other.example/v1'}},
+            }))
+            (agent_dir / 'settings.json').write_text(json.dumps({'theme': 'dark'}))
+            entrypoint.prepare_pi_cli_config(self._env(
+                root, LLM_URL='http://llm.example/v1', LLM_MODEL='other-model'))
+            models = json.loads((agent_dir / 'models.json').read_text())
+            self.assertIn('other', models['providers'])
+            provider = models['providers']['openai-compatible']
+            self.assertEqual(provider['apiKey'], 'unused')
+            self.assertFalse(provider['authHeader'])
+            settings = json.loads((agent_dir / 'settings.json').read_text())
+            self.assertEqual(settings['theme'], 'dark')
+            self.assertEqual(settings['defaultModel'], 'other-model')
+
+    def test_noop_without_llm_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entrypoint.prepare_pi_cli_config(self._env(root))
+            self.assertFalse((root / 'pi-agent' / 'models.json').exists())
 
 
 class WaitForAgentTests(unittest.TestCase):
