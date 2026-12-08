@@ -390,8 +390,9 @@ async def test_status_page_has_chat_terminal_view_switch(tmp_path: Path) -> None
     assert '<div class="terminal-chrome" id="terminal-chrome" aria-hidden="true">' in html
     assert 'id="pi-terminal"' in html
     assert 'id="terminal-reconnect"' in html
-    assert 'src="/static/xterm.js"' in html
-    assert 'src="/static/addon-fit.js"' in html
+    assert 'src="/static/xterm.js' in html
+    assert 'src="/static/addon-fit.js' in html
+    assert '/static/xterm.css' in html
     assert '/terminal/ws' in html
     assert "ha-pi-conversation-view" in html
     assert "localStorage" in html

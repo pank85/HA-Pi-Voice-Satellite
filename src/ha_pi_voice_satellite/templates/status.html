@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block head %}<link rel="stylesheet" href="/static/xterm.css">{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/xterm.css?v=6.0.0">{% endblock %}
 {% from "_pagination.html" import pager %}
 {% block title %}Main — HA Pi Voice Satellite{% endblock %}
 {% block content %}
@@ -44,8 +44,9 @@
 
     <div class="pi-terminal-panel" id="pi-terminal-panel">
       <div class="pi-terminal-toolbar">
-        <span>Pi CLI · run <code>/login</code> for providers, <code>/model</code> to switch models</span>
+        <span class="terminal-hint">Pi CLI · <code>/login</code> providers · <code>/model</code> models</span>
         <span class="terminal-actions">
+          <span class="terminal-status" id="terminal-status" role="status">Not connected</span>
           <button type="button" id="terminal-reconnect">Reconnect</button>
           <button type="button" id="terminal-clear">Clear</button>
         </span>
@@ -94,8 +95,8 @@
 
 {% endblock %}
 {% block scripts %}
-<script src="/static/xterm.js"></script>
-<script src="/static/addon-fit.js"></script>
+<script src="/static/xterm.js?v=6.0.0"></script>
+<script src="/static/addon-fit.js?v=0.11.0"></script>
 <script>
 (() => {
   const VIEW_STORAGE_KEY = 'ha-pi-conversation-view';
@@ -106,6 +107,12 @@
   let piTerminal = null;
   let fitAddon = null;
   let terminalSocket = null;
+  const terminalStatus = document.getElementById('terminal-status');
+  const setTerminalStatus = (text, state) => {
+    if (!terminalStatus) return;
+    terminalStatus.textContent = text;
+    terminalStatus.dataset.state = state || '';
+  };
 
   const fitTerminal = () => {
     if (!fitAddon) return;
@@ -116,48 +123,66 @@
     terminalSocket.send(JSON.stringify({ type: 'resize', cols: piTerminal.cols, rows: piTerminal.rows }));
   };
   const connectTerminal = () => {
-    if (!piTerminal) return;
+    if (!piTerminal) {
+      startTerminal();
+      if (!piTerminal) return;
+    }
     if (terminalSocket) {
       terminalSocket.onclose = null;
       terminalSocket.close();
     }
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    setTerminalStatus('Connecting…', 'connecting');
     terminalSocket = new WebSocket(`${protocol}//${location.host}/terminal/ws`);
     terminalSocket.binaryType = 'arraybuffer';
-    terminalSocket.onopen = () => sendResize();
+    terminalSocket.onopen = () => { setTerminalStatus('Connected', 'ok'); sendResize(); };
     terminalSocket.onmessage = (event) => {
       if (!piTerminal) return;
       if (event.data instanceof ArrayBuffer) piTerminal.write(new Uint8Array(event.data));
       else piTerminal.write(String(event.data));
     };
-    terminalSocket.onclose = () => {
+    terminalSocket.onerror = () => setTerminalStatus('Connection error. Use Reconnect.', 'error');
+    terminalSocket.onclose = (event) => {
+      setTerminalStatus(`Disconnected (${event.code}). Use Reconnect.`, 'error');
       if (piTerminal) piTerminal.write('\r\n\x1b[33mTerminal disconnected. Use Reconnect.\x1b[0m\r\n');
     };
   };
   const startTerminal = () => {
     if (piTerminal) { fitTerminal(); return; }
-    if (!terminalPanel || typeof Terminal !== 'function') return;
-    piTerminal = new Terminal({
-      cursorBlink: true,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      fontSize: 13,
-      scrollback: 5000,
-      theme: {
-        background: '#04101c',
-        foreground: '#d9edf9',
-        cursor: '#7dd3fc',
-        selectionBackground: '#244b68',
-      },
-    });
-    fitAddon = typeof FitAddon !== 'undefined' ? new FitAddon.FitAddon() : null;
-    if (fitAddon) piTerminal.loadAddon(fitAddon);
-    piTerminal.open(terminalPanel);
-    fitTerminal();
-    piTerminal.onData((data) => {
-      if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) {
-        terminalSocket.send(JSON.stringify({ type: 'input', data }));
-      }
-    });
+    if (!terminalPanel) return;
+    if (typeof Terminal !== 'function') {
+      setTerminalStatus('Terminal assets failed to load. Reload the page.', 'error');
+      terminalPanel.textContent = 'Terminal assets failed to load. Reload the page.';
+      return;
+    }
+    try {
+      piTerminal = new Terminal({
+        cursorBlink: true,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        fontSize: 13,
+        scrollback: 5000,
+        theme: {
+          background: '#04101c',
+          foreground: '#d9edf9',
+          cursor: '#7dd3fc',
+          selectionBackground: '#244b68',
+        },
+      });
+      fitAddon = typeof FitAddon !== 'undefined' && FitAddon.FitAddon ? new FitAddon.FitAddon() : null;
+      if (fitAddon) piTerminal.loadAddon(fitAddon);
+      piTerminal.open(terminalPanel);
+      fitTerminal();
+      piTerminal.onData((data) => {
+        if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) {
+          terminalSocket.send(JSON.stringify({ type: 'input', data }));
+        }
+      });
+    } catch (error) {
+      piTerminal = null;
+      setTerminalStatus(`Terminal failed: ${error.message}`, 'error');
+      terminalPanel.textContent = `Terminal failed to start: ${error.message}`;
+      return;
+    }
     connectTerminal();
   };
 

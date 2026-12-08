@@ -751,7 +751,16 @@
       color: var(--muted);
       font-size: 0.76rem;
     }
-    .pi-terminal-toolbar .terminal-actions { display: inline-flex; gap: 0.4rem; }
+    .pi-terminal-toolbar .terminal-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
+    .terminal-status {
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: #8fb3c9;
+    }
+    .terminal-status[data-state="ok"] { color: #4ade80; }
+    .terminal-status[data-state="connecting"] { color: #facc15; }
+    .terminal-status[data-state="error"] { color: #f87171; }
     .pi-terminal-toolbar button {
       min-height: 34px;
       padding: 0.25rem 0.7rem;
