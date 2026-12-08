@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response
 
 from .audio import PCM
 from .config import Settings
-from .services import MAX_TEXT_CHARS, ServiceError, WyomingTTS
+from .services import MAX_TEXT_CHARS, ServiceError, WyomingTTS, describe_wyoming
 
 DEFAULT_PIPER_URI = "tcp://127.0.0.1:10200"
 
@@ -61,6 +61,24 @@ def create_app(
             "object": "list",
             "data": [{"id": "piper", "object": "model", "owned_by": "local"}],
         }
+
+    @app.get("/v1/audio/voices")
+    async def audio_voices() -> dict[str, Any]:
+        info = await describe_wyoming(uri, timeout=request_timeout)
+        if info.tts_voices:
+            data: list[dict[str, Any]] = [
+                {
+                    "id": item.name,
+                    "object": "voice",
+                    "name": item.name,
+                    "languages": list(item.languages),
+                    "speakers": list(item.speakers),
+                }
+                for item in info.tts_voices
+            ]
+        else:
+            data = [{"id": voice, "object": "voice", "name": voice}]
+        return {"object": "list", "data": data}
 
     @app.post("/v1/audio/speech")
     async def speech(body: dict[str, Any]) -> Response:

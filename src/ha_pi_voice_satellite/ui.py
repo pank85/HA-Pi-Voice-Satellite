@@ -47,7 +47,7 @@ from .device_control import list_device_controls, set_device_control
 from .ha_cache import HAEntityCache, cache_path_for_config, read_cache_status
 from .ha_fastpath import fetch_entity_aliases
 from .pipeline import VOICE_PROMPT_TEMPLATE
-from .services import ServiceError, WyomingTTS, _encode_wav
+from .services import ServiceError, WyomingSTT, WyomingTTS, _encode_wav
 from .pi_client import PiChat
 from .satellite import JsonLogFormatter, LOGGER_NAME, SatelliteState
 from .terminal import DEFAULT_TERMINAL_COMMAND, is_same_origin, serve_terminal
@@ -56,6 +56,7 @@ DEFAULT_UI_HOST = "127.0.0.1"
 DEFAULT_UI_PORT = 8080
 DEFAULT_LOG_LINES = 50
 MAX_LOG_LINES = 500
+_VOICE_DISCOVERY_TIMEOUT_SECONDS = 5.0
 DEFAULT_SATELLITE_PID_FILE = "/config/satellite.pid"
 LOG_LEVEL_CHOICES = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -1356,6 +1357,40 @@ def create_app(
         if error is not None:
             payload["error"] = error
         return JSONResponse(payload, headers=_NO_STORE_HEADERS)
+
+    @app.get("/api/voices")
+    async def api_voices() -> JSONResponse:
+        values, _ = _load_values_for_view(config_file)
+        settings = Settings(
+            satellite_host="localhost",
+            stt_uri=str(values["stt"]["uri"]),
+            stt_language=str(values["stt"]["language"]),
+            tts_uri=str(values["tts"]["uri"]),
+            tts_voice=str(values["tts"]["voice"]),
+            request_timeout=_VOICE_DISCOVERY_TIMEOUT_SECONDS,
+        )
+        stt_languages = await WyomingSTT(settings).available_languages()
+        tts_voices = await WyomingTTS(settings).available_voices()
+        return JSONResponse(
+            {
+                "stt": {
+                    "configured_language": settings.stt_language,
+                    "languages": list(stt_languages),
+                },
+                "tts": {
+                    "configured_voice": settings.tts_voice,
+                    "voices": [
+                        {
+                            "name": item.name,
+                            "languages": list(item.languages),
+                            "speakers": list(item.speakers),
+                        }
+                        for item in tts_voices
+                    ],
+                },
+            },
+            headers=_NO_STORE_HEADERS,
+        )
 
     @app.get("/api/status")
     async def api_status(

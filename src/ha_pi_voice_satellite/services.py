@@ -8,6 +8,7 @@ import json
 import math
 import wave
 from collections.abc import Callable
+from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -16,6 +17,7 @@ from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.client import AsyncClient
 from wyoming.error import Error as WyomingError
 from wyoming.event import Event
+from wyoming.info import Describe, Info
 from wyoming.tts import Synthesize, SynthesizeVoice
 
 from .audio import (
@@ -78,6 +80,94 @@ async def _close_wyoming_client(client: AsyncClient) -> None:
         pass
 
 
+@dataclass(frozen=True)
+class TtsVoiceInfo:
+    """A TTS voice advertised by a Wyoming service."""
+
+    name: str
+    languages: tuple[str, ...] = ()
+    speakers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class VoiceInfo:
+    """Voice capabilities discovered from a Wyoming service."""
+
+    asr_languages: tuple[str, ...] = ()
+    tts_voices: tuple[TtsVoiceInfo, ...] = ()
+
+
+async def describe_wyoming(
+    uri: str,
+    *,
+    timeout: float,
+    client_factory: Callable[[str], AsyncClient] | None = None,
+) -> VoiceInfo:
+    """Query a Wyoming service for its ASR languages and TTS voices.
+
+    Only ``tcp://`` endpoints can be queried; other transports return an empty
+    result. Timeouts, connection failures and malformed replies also return an
+    empty result so callers can fall back to configured values.
+    """
+    _validate_timeout(timeout)
+    if not isinstance(uri, str) or not uri.startswith("tcp://"):
+        return VoiceInfo()
+
+    factory = client_factory or AsyncClient.from_uri
+    client = factory(uri)
+    try:
+        async with asyncio.timeout(timeout):
+            await client.connect()
+            await client.write_event(Describe().event())
+            event = await client.read_event()
+            return _parse_info_event(event)
+    except asyncio.CancelledError:
+        raise
+    except (OSError, TimeoutError, ValueError, KeyError, TypeError, RuntimeError):
+        return VoiceInfo()
+    finally:
+        await _close_wyoming_client(client)
+
+
+def _parse_info_event(event: Event | None) -> VoiceInfo:
+    """Extract ASR languages and TTS voices from a Wyoming ``info`` event."""
+    if event is None or WyomingError.is_type(event.type) or not Info.is_type(event.type):
+        return VoiceInfo()
+    if not isinstance(event.data, dict):
+        return VoiceInfo()
+    try:
+        info = Info.from_event(event)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return VoiceInfo()
+
+    languages: list[str] = []
+    for program in info.asr:
+        for model in program.models:
+            for language in model.languages:
+                if isinstance(language, str) and language.strip() and language not in languages:
+                    languages.append(language)
+
+    voices: list[TtsVoiceInfo] = []
+    seen: set[str] = set()
+    for program in info.tts:
+        for voice in program.voices:
+            if not isinstance(voice.name, str):
+                continue
+            name = voice.name.strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            voice_languages = tuple(
+                dict.fromkeys(language for language in voice.languages if isinstance(language, str) and language.strip())
+            )
+            speakers = tuple(
+                speaker.name for speaker in (voice.speakers or ()) if isinstance(speaker.name, str) and speaker.name.strip()
+            )
+            voices.append(TtsVoiceInfo(name=name, languages=voice_languages, speakers=speakers))
+
+    return VoiceInfo(asr_languages=tuple(languages), tts_voices=tuple(voices))
+
+
 class WyomingSTT:
     """Wyoming speech-to-text client opening an isolated connection per turn."""
 
@@ -110,7 +200,9 @@ class WyomingSTT:
         try:
             async with asyncio.timeout(self._settings.request_timeout):
                 await client.connect()
-                await client.write_event(Transcribe().event())
+                language = self._settings.stt_language.strip()
+                transcribe = Transcribe() if language in ("", "auto") else Transcribe(language=language)
+                await client.write_event(transcribe.event())
                 await client.write_event(
                     AudioStart(
                         rate=pcm.rate,
@@ -142,6 +234,18 @@ class WyomingSTT:
             raise ServiceError("Wyoming STT communication failed", stage="stt") from None
         finally:
             await _close_wyoming_client(client)
+
+    async def available_languages(self) -> tuple[str, ...]:
+        """Return ASR languages advertised by Wyoming, else the configured language."""
+        info = await describe_wyoming(
+            self._settings.stt_uri,
+            timeout=self._settings.request_timeout,
+            client_factory=self._client_factory,
+        )
+        if info.asr_languages:
+            return info.asr_languages
+        language = self._settings.stt_language.strip()
+        return (language,) if language and language != "auto" else ()
 
     @staticmethod
     def _parse_transcript_event(event: Event | None) -> str:
@@ -208,6 +312,8 @@ class WyomingTTS:
         try:
             async with asyncio.timeout(self._settings.request_timeout):
                 await client.connect()
+                # tts_length_scale is intentionally not sent: the Wyoming TTS
+                # protocol (wyoming.tts.Synthesize) has no length-scale option.
                 await client.write_event(
                     Synthesize(
                         text=spoken,
@@ -225,6 +331,18 @@ class WyomingTTS:
             raise ServiceError("Wyoming TTS communication failed", stage="tts") from None
         finally:
             await _close_wyoming_client(client)
+
+    async def available_voices(self) -> tuple[TtsVoiceInfo, ...]:
+        """Return TTS voices advertised by Wyoming, else the configured voice."""
+        info = await describe_wyoming(
+            self._settings.tts_uri,
+            timeout=self._settings.request_timeout,
+            client_factory=self._client_factory,
+        )
+        if info.tts_voices:
+            return info.tts_voices
+        voice = self._settings.tts_voice.strip()
+        return (TtsVoiceInfo(name=voice),) if voice else ()
 
     async def _consume_audio_stream(self, client: AsyncClient) -> PCM:
         first_event = await client.read_event()

@@ -15,6 +15,7 @@ import pytest
 
 from ha_pi_voice_satellite.config import ConfigError, load_settings, write_settings_toml
 from ha_pi_voice_satellite.satellite import SatelliteState
+from ha_pi_voice_satellite.services import TtsVoiceInfo, WyomingSTT, WyomingTTS
 from ha_pi_voice_satellite.ui import (
     DEFAULT_UI_HOST,
     DEFAULT_UI_PORT,
@@ -71,6 +72,49 @@ async def test_conversation_page_renders_agent_fields_without_other_sections(tmp
     for field_name in ("satellite_host", "ha_url", "ha_token", "on_words", "output_sample_rate", "silence_seconds", "speech_threshold", "log_level"):
         assert f'name="{field_name}"' not in html
     assert 'action="/settings/general"' in html
+
+
+async def test_api_voices_reports_discovered_capabilities(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg_path = tmp_path / "satellite.toml"
+    env_path = tmp_path / ".env"
+    write_settings_toml(
+        cfg_path,
+        {
+            "satellite": {"host": "192.0.2.10"},
+            "stt": {"uri": "tcp://192.0.2.20:10300", "language": "el"},
+            "tts": {"uri": "tcp://192.0.2.20:10200", "voice": "configured-voice"},
+        },
+    )
+    queried: list[str] = []
+
+    async def fake_languages(self: WyomingSTT) -> tuple[str, ...]:
+        queried.append(self._settings.stt_uri)
+        return ("el", "en")
+
+    async def fake_voices(self: WyomingTTS) -> tuple[TtsVoiceInfo, ...]:
+        queried.append(self._settings.tts_uri)
+        return (TtsVoiceInfo(name="v1", languages=("el_GR",), speakers=("s1",)),)
+
+    monkeypatch.setattr(WyomingSTT, "available_languages", fake_languages)
+    monkeypatch.setattr(WyomingTTS, "available_voices", fake_voices)
+
+    app = create_app(config_path=cfg_path, env_path=env_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/api/voices")
+
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    assert resp.json() == {
+        "stt": {"configured_language": "el", "languages": ["el", "en"]},
+        "tts": {
+            "configured_voice": "configured-voice",
+            "voices": [{"name": "v1", "languages": ["el_GR"], "speakers": ["s1"]}],
+        },
+    }
+    assert queried == ["tcp://192.0.2.20:10300", "tcp://192.0.2.20:10200"]
 
 
 async def test_settings_post_round_trip_and_secret_redaction(tmp_path: Path) -> None:

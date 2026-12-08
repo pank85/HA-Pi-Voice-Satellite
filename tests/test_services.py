@@ -16,6 +16,7 @@ from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.client import AsyncClient
 from wyoming.error import Error as WyomingError
 from wyoming.event import Event, async_read_event, async_write_event
+from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info, TtsProgram, TtsVoice, TtsVoiceSpeaker
 from wyoming.tts import Synthesize, SynthesizeVoice
 
 from ha_pi_voice_satellite.audio import MAX_AUDIO_SECONDS, PCM, max_pcm_bytes, pcm_rms
@@ -25,8 +26,11 @@ from ha_pi_voice_satellite.services import (
     MAX_TEXT_CHARS,
     STT_CHUNK_BYTES,
     ServiceError,
+    TtsVoiceInfo,
+    VoiceInfo,
     WyomingSTT,
     WyomingTTS,
+    describe_wyoming,
 )
 
 SECRET_API_KEY = "sk-test-super-secret-token-99999"
@@ -214,6 +218,7 @@ async def test_wyoming_stt_wire_protocol_order_metadata_and_greek() -> None:
 
     sent = await client.sent_events()
     assert Transcribe.is_type(sent[0].type)
+    assert Transcribe.from_event(sent[0]).language == "el"
     assert AudioStart.is_type(sent[1].type)
     start = AudioStart.from_event(sent[1])
     assert (start.rate, start.width, start.channels) == (22050, 2, 1)
@@ -563,3 +568,153 @@ async def test_http_speech_adapters_use_their_own_keys() -> None:
         assert await LiteLLMSTT(settings, http_client=client).transcribe(_sine_pcm(16000, 0.1)) == "hello"
         await LiteLLMTTS(settings, http_client=client).synthesize("hello")
     assert seen == [("/v1/audio/transcriptions", "Bearer stt-key"), ("/v1/audio/speech", "Bearer tts-key")]
+
+
+# ---------------------------------------------------------------------------
+# Voice discovery tests
+# ---------------------------------------------------------------------------
+
+
+def _info_event(
+    *,
+    asr_languages: list[str],
+    tts_voices: list[tuple[str, list[str], list[str]]],
+) -> Event:
+    attribution = Attribution(name="test", url="https://example.test")
+    info = Info(
+        asr=[
+            AsrProgram(
+                name="whisper",
+                attribution=attribution,
+                installed=True,
+                description=None,
+                version=None,
+                models=[
+                    AsrModel(
+                        name="whisper",
+                        attribution=attribution,
+                        installed=True,
+                        description=None,
+                        version=None,
+                        languages=asr_languages,
+                    )
+                ],
+            )
+        ],
+        tts=[
+            TtsProgram(
+                name="piper",
+                attribution=attribution,
+                installed=True,
+                description=None,
+                version=None,
+                voices=[
+                    TtsVoice(
+                        name=name,
+                        attribution=attribution,
+                        installed=True,
+                        description=None,
+                        version=None,
+                        languages=languages,
+                        speakers=[TtsVoiceSpeaker(name=speaker) for speaker in speakers],
+                    )
+                    for name, languages, speakers in tts_voices
+                ],
+            )
+        ],
+    )
+    return info.event()
+
+
+async def test_describe_wyoming_discovers_asr_languages_and_tts_voices() -> None:
+    client = ScriptedWyomingClient(
+        "tcp://192.0.2.20:10300",
+        [
+            _info_event(
+                asr_languages=["el", "en", "el"],
+                tts_voices=[("el_GR-rapunzelina-medium", ["el_GR"], ["rapunzelina"])],
+            )
+        ],
+    )
+
+    info = await describe_wyoming("tcp://192.0.2.20:10300", timeout=1.0, client_factory=lambda _uri: client)
+
+    assert info == VoiceInfo(
+        asr_languages=("el", "en"),
+        tts_voices=(TtsVoiceInfo(name="el_GR-rapunzelina-medium", languages=("el_GR",), speakers=("rapunzelina",)),),
+    )
+    assert Describe.is_type(client.sent[0].type)
+    assert client.connect_calls == 1
+    assert client.disconnect_calls == 1
+
+
+async def test_describe_wyoming_returns_empty_on_timeout_error_malformed_and_non_tcp() -> None:
+    async def hang_read(_idx: int) -> Event | None:
+        await asyncio.sleep(10)
+        return None
+
+    timeout_client = ScriptedWyomingClient("tcp://192.0.2.20:10300", on_read=hang_read)
+    assert (
+        await describe_wyoming("tcp://192.0.2.20:10300", timeout=0.05, client_factory=lambda _uri: timeout_client)
+        == VoiceInfo()
+    )
+    assert timeout_client.disconnect_calls == 1
+
+    error_client = ScriptedWyomingClient(
+        "tcp://192.0.2.20:10300", [WyomingError(text="boom", code="500").event()]
+    )
+    assert (
+        await describe_wyoming("tcp://192.0.2.20:10300", timeout=1.0, client_factory=lambda _uri: error_client)
+        == VoiceInfo()
+    )
+
+    malformed_client = ScriptedWyomingClient("tcp://192.0.2.20:10300", [Event(type="info", data={"asr": "nope"})])
+    assert (
+        await describe_wyoming("tcp://192.0.2.20:10300", timeout=1.0, client_factory=lambda _uri: malformed_client)
+        == VoiceInfo()
+    )
+
+    def factory(_uri: str) -> AsyncClient:
+        raise AssertionError("non-tcp endpoints must not be queried")
+
+    assert await describe_wyoming("http://192.0.2.20:10300", timeout=1.0, client_factory=factory) == VoiceInfo()
+
+
+async def test_voice_discovery_prefers_advertised_values() -> None:
+    def factory(uri: str) -> AsyncClient:
+        return ScriptedWyomingClient(
+            uri,
+            [_info_event(asr_languages=["en"], tts_voices=[("v1", ["en_US"], [])])],
+        )
+
+    settings = _make_settings(stt_language="el", tts_voice="configured-voice")
+
+    assert await WyomingSTT(settings, client_factory=factory).available_languages() == ("en",)
+    assert await WyomingTTS(settings, client_factory=factory).available_voices() == (
+        TtsVoiceInfo(name="v1", languages=("en_US",)),
+    )
+
+
+async def test_voice_discovery_falls_back_to_configured_values() -> None:
+    def failing_factory(uri: str) -> AsyncClient:
+        return ScriptedWyomingClient(uri, [None])
+
+    settings = _make_settings(stt_language="el", tts_voice="el_GR-rapunzelina-medium")
+
+    assert await WyomingSTT(settings, client_factory=failing_factory).available_languages() == ("el",)
+    assert await WyomingTTS(settings, client_factory=failing_factory).available_voices() == (
+        TtsVoiceInfo(name="el_GR-rapunzelina-medium"),
+    )
+
+    auto = _make_settings(stt_language="auto")
+    assert await WyomingSTT(auto, client_factory=failing_factory).available_languages() == ()
+
+
+@pytest.mark.parametrize(("configured", "expected"), [("el", "el"), ("auto", None), ("", None)])
+async def test_wyoming_stt_sends_configured_language(configured: str, expected: str | None) -> None:
+    client = ScriptedWyomingClient("tcp://192.0.2.20:10300", [Transcript(text="ok").event()])
+    stt = WyomingSTT(_make_settings(stt_language=configured), client_factory=lambda _uri: client)
+
+    await stt.transcribe(PCM(audio=b"\x01\x00" * 8, rate=16000))
+
+    assert Transcribe.from_event(client.sent[0]).language == expected
