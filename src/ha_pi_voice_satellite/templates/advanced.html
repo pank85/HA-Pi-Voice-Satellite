@@ -67,9 +67,9 @@
   <p class="hint">Saved settings are applied when the satellite process restarts. The web UI stays up; the voice service reconnects in a few seconds.</p>
   <form method="post" action="/restart?next=/advanced">
     {% if restart_available %}
-      <button type="submit">Restart satellite</button>
+      <button type="submit" class="button-secondary">Restart satellite</button>
     {% else %}
-      <button type="submit" disabled>Restart satellite</button>
+      <button type="submit" class="button-secondary" disabled>Restart satellite</button>
       <p class="hint">Restart is not available from this UI instance. Restart the container instead: <code>docker restart ha-satellite-overload-app-1</code></p>
     {% endif %}
   </form>

@@ -10,7 +10,7 @@
         <span class="badge {% if item == state %}badge-active{% else %}badge-muted{% endif %}">{{ item }}</span>
       {% endfor %}
     </div>
-    <p class="hint" style="margin-top: 0.75rem;">
+    <p class="hint mt-1">
       Current state: <strong>{{ state }}</strong> (source: {{ state_source }}).
       Service restarts are managed outside this UI.
     </p>
@@ -71,10 +71,10 @@
 
   <section class="card" id="log_page">
     <h2>Recent Logs (last {{ line_limit }} lines)</h2>
-    <form method="get" action="/status" style="margin-bottom: 0.85rem; display: flex; gap: 0.5rem; align-items: center;">
+    <form method="get" action="/status" class="toolbar">
       <label for="lines">Lines:</label>
-      <input id="lines" name="lines" type="number" min="1" max="500" value="{{ line_limit }}" style="width: 90px;">
-      <button type="submit">Refresh</button>
+      <input id="lines" name="lines" type="number" min="1" max="500" value="{{ line_limit }}" class="input-compact">
+      <button type="submit" class="button-secondary">Refresh</button>
     </form>
     {% if logs %}
       <pre class="logs">{% for line in logs %}{{ line }}
@@ -166,6 +166,7 @@
     resize();
     showTyping();
     send.disabled = true;
+    send.setAttribute('aria-busy', 'true');
     const resetButton = resetForm ? resetForm.querySelector('button') : null;
     if (resetButton) resetButton.disabled = true;
     transcript.setAttribute('aria-busy', 'true');
@@ -189,6 +190,7 @@
     } finally {
       if (typing) { typing.remove(); typing = null; }
       send.disabled = false;
+      send.removeAttribute('aria-busy');
       if (resetButton) resetButton.disabled = false;
       transcript.setAttribute('aria-busy', 'false');
       if (nearBottom()) scrollToLatest(); else jump.hidden = false;
@@ -219,7 +221,7 @@
       if (!window.confirm('Start a new conversation? The current transcript will be cleared from this page.')) return;
       clearError();
       const button = resetForm.querySelector('button');
-      if (button) button.disabled = true;
+      if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true'); }
       send.disabled = true;
       try {
         const response = await fetch(resetForm.action, { method: 'POST', headers: { Accept: 'application/json' } });
@@ -240,7 +242,7 @@
       } catch (error) {
         showError(error instanceof TypeError ? 'Cannot reach the agent. Check the service and try again.' : (error.message || 'Could not start a new conversation.'));
       } finally {
-        if (button) button.disabled = false;
+        if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
         send.disabled = false;
       }
     });

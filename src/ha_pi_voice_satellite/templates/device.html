@@ -42,24 +42,32 @@
   {% if status %}<div class="alert alert-ok" role="status">{{ status }}</div>{% endif %}
   {% if not controls and not error %}<p>No controllable device options found.</p>{% endif %}
   {% for control in controls %}
-  <div class="field" style="border-bottom:1px solid var(--border); padding:0.8rem 0">
-    <strong>{{ control.name }}</strong>
-    <span>Current: {% if control.value is none %}Unknown{% elif control.kind == 'switch' %}{{ 'On' if control.value else 'Off' }}{% else %}{{ control.value }}{% endif %}</span>
+  <div class="control-row">
+    <div class="control-head">
+      <strong>{{ control.name }}</strong>
+      <span class="control-current">Current: {% if control.value is none %}Unknown{% elif control.kind == 'switch' %}{{ 'On' if control.value else 'Off' }}{% else %}{{ control.value }}{% endif %}</span>
+    </div>
     <span class="hint">{% if 'sensitivity' in control.name|lower %}Controls how easily the device wakes.{% elif 'wake' in control.name|lower %}Controls the device wake-word behavior.{% elif control.kind == 'switch' %}Enables or disables this device option.{% elif control.kind == 'select' %}Selects the operating option for this setting.{% elif control.kind == 'number' %}Adjusts this setting within its supported range.{% else %}Runs this device action.{% endif %}</span>
-    <form action="/device/{{ control.key }}" method="post">
+    <form action="/device/{{ control.key }}" method="post" class="control-form">
       <input type="hidden" name="action" value="{{ control.kind }}">
       <input type="hidden" name="page" value="{{ controls_page.number }}">
       {% if control.kind == 'switch' %}
-        <label for="value-{{ control.key }}">Set {{ control.name }}</label>
-        <select id="value-{{ control.key }}" name="value" required>{% if control.value is none %}<option value="" selected disabled>Choose an action</option>{% endif %}<option value="on"{% if control.value is sameas true %} selected{% endif %}>On</option><option value="off"{% if control.value is sameas false %} selected{% endif %}>Off</option></select>
+        <div class="field">
+          <label for="value-{{ control.key }}">Set {{ control.name }}</label>
+          <select id="value-{{ control.key }}" name="value" required>{% if control.value is none %}<option value="" selected disabled>Choose an action</option>{% endif %}<option value="on"{% if control.value is sameas true %} selected{% endif %}>On</option><option value="off"{% if control.value is sameas false %} selected{% endif %}>Off</option></select>
+        </div>
       {% elif control.kind == 'select' %}
-        <label for="value-{{ control.key }}">Set {{ control.name }}</label>
-        <select id="value-{{ control.key }}" name="value">{% for option in control.options %}<option value="{{ option }}" {% if option == control.value %}selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+        <div class="field">
+          <label for="value-{{ control.key }}">Set {{ control.name }}</label>
+          <select id="value-{{ control.key }}" name="value">{% for option in control.options %}<option value="{{ option }}" {% if option == control.value %}selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+        </div>
       {% elif control.kind == 'number' %}
-        <label for="value-{{ control.key }}">Set {{ control.name }} {{ control.options.unit }}</label>
-        <input id="value-{{ control.key }}" type="number" name="value" min="{{ control.options.min }}" max="{{ control.options.max }}" step="{{ control.options.step if control.options.step > 0 else 'any' }}" {% if control.value is not none %}value="{{ control.value }}"{% endif %} required>
+        <div class="field">
+          <label for="value-{{ control.key }}">Set {{ control.name }} {{ control.options.unit }}</label>
+          <input id="value-{{ control.key }}" type="number" name="value" min="{{ control.options.min }}" max="{{ control.options.max }}" step="{{ control.options.step if control.options.step > 0 else 'any' }}" {% if control.value is not none %}value="{{ control.value }}"{% endif %} required>
+        </div>
       {% endif %}
-      <button type="submit">{{ 'Run' if control.kind == 'button' else 'Apply' }}</button>
+      <button type="submit" class="button-secondary">{{ 'Run' if control.kind == 'button' else 'Apply' }}</button>
     </form>
   </div>
   {% endfor %}

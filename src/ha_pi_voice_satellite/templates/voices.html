@@ -32,7 +32,6 @@
       </div>
     </section>
 <div class="actions"><span class="hint">Leave secret fields blank to keep existing values.</span><button type="submit">Save voice settings</button></div></form>
-  <style>[data-provider][hidden] { display: none; }</style>
   <script>
     for (const kind of ["stt", "tts"]) {
       const provider = document.getElementById(kind + "_provider");
@@ -68,7 +67,7 @@
       <div class="state-row">
         {% for voice in installed %}
           <span class="badge {% if voice == current_voice %}badge-active{% else %}badge-muted{% endif %}">{{ voice }}</span>
-          <button type="button" class="voice-preview" data-voice="{{ voice }}">Preview</button>
+          <button type="button" class="voice-preview button-secondary button-sm" data-voice="{{ voice }}">Preview</button>
         {% endfor %}
       </div>
       <p class="hint">Active voice (Speech &rarr; TTS voice): <strong>{{ current_voice or "-" }}</strong></p>
@@ -84,12 +83,12 @@
       <p class="hint">Voices from the rhasspy/piper-voices repository. The medium quality is a good default; the
         download is a few tens of MB. Restart the satellite service after changing the selected voice.</p>
       {% for voice in available %}
-        <form method="post" action="/voices/download" class="actions" style="margin: 0.45rem 0;">
-          <span>{{ voice }}</span>
+        <form method="post" action="/voices/download" class="list-row">
+          <span class="list-row-label">{{ voice }}</span>
           <input type="hidden" name="voice" value="{{ voice }}">
           <input type="hidden" name="installed_page" value="{{ installed_page.number }}">
           <input type="hidden" name="available_page" value="{{ available_page.number }}">
-          <button type="submit">Download</button>
+          <button type="submit" class="button-secondary button-sm">Download</button>
         </form>
       {% endfor %}
       {{ pager(available_page, 'available voices', 'available_page') }}
@@ -98,7 +97,7 @@
     {% endif %}
   </section>
   <audio id="voice-audio" controls hidden></audio>
-  <p id="preview-error" role="alert"></p>
+  <p id="preview-error" class="inline-error" role="alert"></p>
   <script>
     document.querySelectorAll('.voice-preview').forEach(button => button.addEventListener('click', async () => {
       const error = document.getElementById('preview-error');
