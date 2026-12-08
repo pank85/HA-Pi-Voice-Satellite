@@ -20,6 +20,7 @@ are exported.
 """
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -50,6 +51,7 @@ DEFAULTS = {
 }
 
 RESTART_DELAY_SECONDS = 2.0
+BUNDLED_SKILLS_DIR = '/app/skills'
 
 
 def load_secrets(path: Path) -> dict[str, str]:
@@ -125,11 +127,33 @@ def write_json_object(path: Path, data: dict[str, object]) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 
-def prepare_config(env: dict[str, str], *, example_path: Path | None = None) -> None:
+def seed_bundled_skills(agent_dir: Path, source_dir: Path | str | None = None) -> None:
+    """Install skills shipped in the image without overwriting user edits."""
+    source = Path(source_dir or BUNDLED_SKILLS_DIR)
+    if not source.is_dir():
+        return
+    target_root = agent_dir / 'skills'
+    for skill in sorted(source.iterdir()):
+        if not skill.is_dir():
+            continue
+        target = target_root / skill.name
+        if target.exists():
+            continue
+        target_root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(skill, target)
+
+
+def prepare_config(
+    env: dict[str, str],
+    *,
+    example_path: Path | None = None,
+    skills_path: Path | str | None = None,
+) -> None:
     for key in ('CONFIG_PATH', 'ENV_FILE', 'LOG_FILE', 'STATUS_FILE', 'SATELLITE_PID_FILE'):
         Path(env[key]).parent.mkdir(parents=True, exist_ok=True)
     for key in ('PI_CODING_AGENT_DIR', 'PI_SESSION_DIR', 'PI_WORKSPACE'):
         Path(env[key]).mkdir(parents=True, exist_ok=True)
+    seed_bundled_skills(Path(env['PI_CODING_AGENT_DIR']), skills_path)
     cli_env = dict(env)
     if env.get('ENV_FILE'):
         file_values = read_env_values(Path(env['ENV_FILE']))

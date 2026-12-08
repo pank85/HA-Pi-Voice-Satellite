@@ -33,6 +33,7 @@ COPY deploy/firmware /app/firmware
 
 COPY pi-agent/runtime.mjs pi-agent/server.mjs pi-agent/models.mjs pi-agent/web-search.mjs pi-agent/home-assistant.mjs /app/pi/
 COPY pi-agent/prompts /app/pi/prompts
+COPY skill /app/skills
 COPY --from=pi-deps /pi/node_modules /app/pi/node_modules
 
 RUN pip install --no-cache-dir . \

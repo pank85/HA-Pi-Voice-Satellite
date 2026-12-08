@@ -103,8 +103,11 @@ terminal alone.
 ## Skills
 
 Put skills in `/config/pi-agent/skills/<name>/SKILL.md` (or the same path under
-a host `PI_CONFIG_DIR`). Pi loads them at startup. The repository ships
-`skill/ha-pi-voice-satellite/`; copy it there to teach Pi about this project.
+a host `PI_CONFIG_DIR`). Pi loads them at startup. The project skill ships in
+the image at `/app/skills/ha-pi-voice-satellite` and is copied to that directory
+on first start. An existing copy is left untouched, so local edits survive
+upgrades; the source copy in the repo is `skill/ha-pi-voice-satellite/`.
+Restart the terminal (or the app) after installing or editing a skill.
 
 ## Security
 

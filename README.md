@@ -50,8 +50,9 @@ setup can be done fully with AI:
 - walk through flashing the Voice PE;
 - debug the HA fast path and the entity cache.
 
-The repository ships a project skill in `skill/ha-pi-voice-satellite/`. Copy it
-to `/config/pi-agent/skills/` and Pi will know how this project works. See
+The project ships a skill in `skill/ha-pi-voice-satellite/`; the container
+installs it into `/config/pi-agent/skills/` on first start, so Pi knows how this
+project works without manual copying. See
 [Pi terminal and provider setup](docs/pi-terminal.md).
 
 ## Architecture

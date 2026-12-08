@@ -11,7 +11,6 @@ node_modules
 firmware
 tests
 scripts
-skill
 __pycache__
 *.pyc
 *.pyo
