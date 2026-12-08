@@ -60,4 +60,8 @@ Flashing is a separate concern from the container stack. Follow
   published.
 - UI-saved values in `/config/.env` override same-named Compose environment
   values. Leave a UI field blank to keep the Compose default.
+- Pi CLI/agent state (skills, provider logins, model settings) lives in
+  `/config/pi-agent`, mounted from the `pi-config` volume. Set `PI_CONFIG_DIR`
+  to a host path to expose it, and keep that volume or directory across
+  container recreates.
 - Home Assistant is optional and is never in the audio path.

@@ -43,7 +43,9 @@ Bring up HA Pi Voice Satellite for one human:
   shipped. The free option is the advanced local whisper/piper stack; online
   speech needs the human's credentials.
 - Do not run `docker compose down -v`, delete volumes, prune Docker data, or
-  overwrite an existing `/config` without asking.
+  overwrite an existing `/config` without asking. Preserve the `pi-config`
+  volume (or `PI_CONFIG_DIR` path): it holds Pi skills, provider logins and
+  model settings.
 - One voice-assistant subscriber at a time: Home Assistant or another client
   must not hold the satellite's voice subscription.
 
