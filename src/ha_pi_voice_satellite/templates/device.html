@@ -17,7 +17,7 @@
         </div>
         <div class="field">
           <label for="satellite_port">Satellite port</label>
-          <input id="satellite_port" name="satellite_port" type="number" min="1" max="65535" required
+          <input id="satellite_port" name="satellite_port" type="number" inputmode="numeric" min="1" max="65535" required
                  value="{{ values.satellite.port }}">
           <p class="hint">Port of the satellite's native API. ESPHome uses 6053 by default.</p>
         </div>
@@ -40,7 +40,12 @@
 <section class="card" id="firmware">
   <h2>Firmware</h2>
   {% if firmware %}
-    <p>Bundled image: <strong>{{ firmware.name }}</strong> · {{ '%.2f'|format(firmware.size / 1048576) }} MB · built {{ firmware.modified.strftime('%Y-%m-%d %H:%M UTC') }} · SHA-256 <code>{{ firmware.sha256[:12] }}…</code></p>
+    <div class="meta-chips">
+      <span class="meta-chip">Image <strong>{{ firmware.name }}</strong></span>
+      <span class="meta-chip">{{ '%.2f'|format(firmware.size / 1048576) }} MB</span>
+      <span class="meta-chip">Built {{ firmware.modified.strftime('%Y-%m-%d %H:%M UTC') }}</span>
+      <span class="meta-chip">SHA-256 <code>{{ firmware.sha256[:12] }}…</code></span>
+    </div>
   {% else %}
     <p class="hint">No firmware image is bundled in this container. Stage one in <code>deploy/firmware/</code> and rebuild.</p>
   {% endif %}

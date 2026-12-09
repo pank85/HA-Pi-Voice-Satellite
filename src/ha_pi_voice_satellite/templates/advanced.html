@@ -34,13 +34,13 @@
       </div>
       <div class="field">
         <label for="silence_seconds">Silence seconds</label>
-        <input id="silence_seconds" name="silence_seconds" type="number" step="0.1" min="0.1" required
+        <input id="silence_seconds" name="silence_seconds" type="number" inputmode="decimal" step="0.1" min="0.1" required
                value="{{ values.service.silence_seconds }}">
         <p class="hint">How much silence ends your recording. Lower = faster replies but may cut you off.</p>
       </div>
       <div class="field">
         <label for="speech_threshold">Speech threshold (RMS 1–32767)</label>
-        <input id="speech_threshold" name="speech_threshold" type="number" min="1" max="32767" required
+        <input id="speech_threshold" name="speech_threshold" type="number" inputmode="numeric" min="1" max="32767" required
                value="{{ values.service.speech_threshold }}">
         <p class="hint">Audio level above which sound counts as speech. Raise it in noisy rooms, lower it for quiet speech.</p>
       </div>
@@ -79,11 +79,11 @@
   <h2>Effective service limits</h2>
   <p class="hint">Read-only values merged from defaults, <code>{{ config_path }}</code> and environment variables (<code>{{ env_path }}</code>). Change them in the TOML file or environment; they are not editable here.</p>
   {% if effective %}
-    <div class="grid">
-      <div class="field"><span class="hint">Request timeout</span><strong>{{ effective.request_timeout }} s</strong></div>
-      <div class="field"><span class="hint">Max capture seconds</span><strong>{{ effective.max_capture_seconds }} s</strong></div>
-      <div class="field"><span class="hint">Reconnect initial</span><strong>{{ effective.reconnect_initial }} s</strong></div>
-      <div class="field"><span class="hint">Reconnect max</span><strong>{{ effective.reconnect_max }} s</strong></div>
+    <div class="metric-grid">
+      <div class="metric-tile"><span class="hint">Request timeout</span><strong>{{ effective.request_timeout }} s</strong></div>
+      <div class="metric-tile"><span class="hint">Max capture seconds</span><strong>{{ effective.max_capture_seconds }} s</strong></div>
+      <div class="metric-tile"><span class="hint">Reconnect initial</span><strong>{{ effective.reconnect_initial }} s</strong></div>
+      <div class="metric-tile"><span class="hint">Reconnect max</span><strong>{{ effective.reconnect_max }} s</strong></div>
     </div>
   {% else %}
     <p class="hint">Effective values unavailable: {{ effective_error }}</p>

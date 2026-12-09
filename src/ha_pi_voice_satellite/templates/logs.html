@@ -7,7 +7,7 @@
     <h2>Recent Logs (last {{ line_limit }} lines)</h2>
     <form method="get" action="/logs" class="toolbar">
       <label for="lines">Lines:</label>
-      <input id="lines" name="lines" type="number" min="1" max="500" value="{{ line_limit }}" class="input-compact">
+      <input id="lines" name="lines" type="number" inputmode="numeric" min="1" max="500" value="{{ line_limit }}" class="input-compact">
       <button type="submit" class="button-secondary">Refresh</button>
     </form>
     {% if logs %}

@@ -80,7 +80,7 @@
 
     <form method="post" action="/session/send" class="chat-composer" id="chat-form">
       <label for="session-text" class="sr-only">Message to Pi</label>
-      <textarea id="session-text" name="text" rows="1" placeholder="Message Pi…" required></textarea>
+      <textarea id="session-text" name="text" rows="1" placeholder="Message Pi…" enterkeyhint="send" required></textarea>
       <button type="submit" id="chat-send" class="chat-send" aria-label="Send message">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <path d="M12 19V5"/>
@@ -159,13 +159,13 @@
       piTerminal = new Terminal({
         cursorBlink: true,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-        fontSize: 13,
+        fontSize: window.innerWidth <= 600 ? 12 : 13,
         scrollback: 5000,
         theme: {
-          background: '#04101c',
-          foreground: '#d9edf9',
-          cursor: '#7dd3fc',
-          selectionBackground: '#244b68',
+          background: '#060c18',
+          foreground: '#e2e8f0',
+          cursor: '#38bdf8',
+          selectionBackground: '#1e3a5f',
         },
       });
       fitAddon = typeof FitAddon !== 'undefined' && FitAddon.FitAddon ? new FitAddon.FitAddon() : null;
