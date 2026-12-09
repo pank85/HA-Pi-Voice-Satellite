@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import re
 import signal
 import stat
 import subprocess
@@ -923,6 +924,66 @@ async def test_speech_presets_do_not_replace_container_endpoints_with_localhost(
         html = (await client.get("/voices")).text
     assert 'const local = kind ===' not in html
     assert 'const endpoints = { local: "", http: "" }' in html
+
+
+_SAVE_PAGES = (
+    ("/", "settings-form", 'action="/settings/general"', "Save conversation settings"),
+    ("/voices", "voice-form", 'action="/settings/voice"', "Save voice settings"),
+    ("/advanced", "advanced-form", 'action="/settings/advanced"', "Save advanced settings"),
+    ("/device", "device-form", 'action="/settings/device"', "Save satellite settings"),
+    ("/home-assistant", "home-assistant-form", 'action="/settings/home-assistant"', "Save Home Assistant settings"),
+    ("/ha-fastpath", "ha-fastpath-form", 'action="/settings/ha-fastpath"', "Save HA FastPath settings"),
+)
+
+
+def _form_tags(html: str) -> list[str]:
+    return re.findall(r"<form\b[^>]*>", html)
+
+
+async def test_settings_pages_mark_only_their_save_form(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        for path, form_id, action, label in _SAVE_PAGES:
+            html = (await client.get(path)).text
+            marked = [tag for tag in _form_tags(html) if "data-save-form" in tag]
+            assert len(marked) == 1, path
+            assert f'id="{form_id}"' in marked[0], path
+            assert action in marked[0], path
+            # The no-JS submit button and its page-specific label stay in the form.
+            assert label in html, path
+
+
+async def test_non_save_forms_are_not_marked(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        advanced = (await client.get("/advanced")).text
+        fastpath = (await client.get("/ha-fastpath")).text
+        device = (await client.get("/device")).text
+        voices = (await client.get("/voices")).text
+        status = (await client.get("/status")).text
+    for html, action_prefix in ((advanced, 'action="/restart'), (fastpath, 'action="/ha/refresh')):
+        tags = [tag for tag in _form_tags(html) if action_prefix in tag]
+        assert tags, action_prefix
+        assert all("data-save-form" not in tag for tag in tags), action_prefix
+    # Device control/flash forms and voice download forms are never marked either.
+    for html in (device, voices):
+        assert len([tag for tag in _form_tags(html) if "data-save-form" in tag]) == 1
+    # Status overrides the scripts block and has no save form at all.
+    assert not [tag for tag in _form_tags(status) if "data-save-form" in tag]
+
+
+async def test_floating_save_script_and_css_are_shared_once(tmp_path: Path) -> None:
+    app = create_app(config_path=tmp_path / "satellite.toml", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        pages = {path: (await client.get(path)).text for path in ("/", "/status")}
+    script_marker = 'document.querySelectorAll("form[data-save-form]")'
+    css_marker = 'body.save-ui [data-save-form] > .actions button[type="submit"] {'
+    for path, html in pages.items():
+        assert html.count(script_marker) == 1, path
+        assert html.count(css_marker) == 1, path
+        assert html.count("body.save-ui main { padding-bottom: 7rem; }") == 1, path
+    # The script lives outside base.html's scripts block, so status.html keeps it.
+    assert pages["/status"].index(script_marker) > pages["/status"].index("/static/xterm.js")
 
 
 async def test_status_is_unknown_without_live_state(tmp_path: Path) -> None:

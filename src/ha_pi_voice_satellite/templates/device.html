@@ -5,7 +5,7 @@
 <h1>Satellite</h1><p class="hint">Configure the ESPHome connection and inspect the live device controls.</p>
 {% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
 {% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
-<form action="/settings/device" method="post" autocomplete="off">
+<form id="device-form" action="/settings/device" method="post" autocomplete="off" data-save-form>
     <section class="card">
       <h2>ESPHome satellite</h2>
       <div class="grid">

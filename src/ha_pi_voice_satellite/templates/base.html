@@ -392,6 +392,29 @@
     .button-danger:hover { background: #991b1b; box-shadow: none; }
     .button-sm { min-height: 44px; padding: 0.4rem 0.8rem; font-size: 0.84rem; }
 
+    /* Floating save pill: JS adds .save-ui to <body> and .is-dirty to a form. */
+    body.save-ui [data-save-form] > .actions button[type="submit"] {
+      position: fixed;
+      left: 50%;
+      bottom: max(1rem, env(safe-area-inset-bottom));
+      z-index: 40;
+      width: auto;
+      max-width: min(92vw, 26rem);
+      min-height: 44px;
+      transform: translateX(-50%);
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+      box-shadow: 0 14px 30px rgba(2, 8, 18, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    }
+    body.save-ui [data-save-form].is-dirty > .actions button[type="submit"] {
+      visibility: visible;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    body.save-ui [data-save-form] > .actions button[type="submit"]:hover { filter: brightness(1.06); }
+    body.save-ui main { padding-bottom: 7rem; }
+
     .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem; }
     .toolbar label { margin: 0; }
     .toolbar input { width: 6.5rem; }
@@ -825,6 +848,7 @@
       .chat-head .reset-form, .chat-head .reset-form button { width: 100%; }
       .chat-composer textarea { min-width: 0; }
       .control-form .field { flex-basis: 100%; }
+      body.save-ui main { padding-bottom: 8.5rem; }
     }
   </style>
 </head>
@@ -853,5 +877,36 @@
     {% block content %}{% endblock %}
   </main>
   {% block scripts %}{% endblock %}
+  <script>
+    (() => {
+      const forms = Array.from(document.querySelectorAll("form[data-save-form]"));
+      if (!forms.length) return;
+      document.body.classList.add("save-ui");
+      const serialize = (form) => new URLSearchParams(new FormData(form)).toString();
+      const fileDirty = new WeakSet();
+      const clean = new Map(forms.map((form) => [form, serialize(form)]));
+      const refresh = (form) => {
+        const files = form.querySelectorAll('input[type="file"]');
+        if (files.length && !Array.from(files).some((input) => input.files && input.files.length)) {
+          fileDirty.delete(form);
+        }
+        form.classList.toggle("is-dirty", fileDirty.has(form) || serialize(form) !== clean.get(form));
+      };
+      const onChange = (event) => {
+        const target = event.target;
+        const form = target instanceof Element ? target.closest("form[data-save-form]") : null;
+        if (!form) return;
+        if (event.type === "change" && target instanceof HTMLInputElement && target.type === "file") {
+          fileDirty.add(form);
+        }
+        refresh(form);
+      };
+      document.addEventListener("input", onChange);
+      document.addEventListener("change", onChange);
+      const resnapshot = () => forms.forEach((form) => clean.set(form, serialize(form)));
+      window.addEventListener("pageshow", resnapshot);
+      window.addEventListener("load", resnapshot);
+    })();
+  </script>
 </body>
 </html>

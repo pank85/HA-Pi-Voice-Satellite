@@ -5,7 +5,7 @@
 <h1>Speech</h1><p class="hint">Configure speech services and manage local voices.</p>
 {% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
 {% if error %}<div class="alert alert-err" role="alert">{{ error }}</div>{% endif %}
-<form action="/settings/voice" method="post" autocomplete="off">
+<form id="voice-form" action="/settings/voice" method="post" autocomplete="off" data-save-form>
     <section class="card">
       <h2>Speech-to-Text</h2>
       <div class="grid">
