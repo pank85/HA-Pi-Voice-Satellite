@@ -394,3 +394,63 @@ async def test_fetch_entity_aliases_rejects_non_http_url():
 ])
 def test_english_percent_commands_do_not_become_on_off_commands(text, expected):
     assert parse_ha_command(text) == expected
+
+
+def test_exact_match_beats_prefix_superset_entity():
+    entities = [
+        HAEntity("light.salon", "Φως σαλονιού", "light"),
+        HAEntity("light.salon_corner", "Φως σαλονιού γωνία", "light"),
+    ]
+    matched = resolve_entity(HACommand("", "turn_on", "φως σαλονιου"), entities)
+    assert matched is not None and matched.entity_id == "light.salon"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Turn the office lamp on.", HACommand("", "turn_on", "office lamp")),
+        ("Turn off the kitchen lights, please.", HACommand("", "turn_off", "kitchen lights")),
+        ("Άναψε το σποτ βούδα.", HACommand("", "turn_on", "σποτ βουδα")),
+    ],
+)
+def test_parse_ha_command_strips_sentence_punctuation(text, expected):
+    assert parse_ha_command(text) == expected
+
+
+@pytest.mark.parametrize(
+    "target,entities,expected_id",
+    [
+        ("kichen lamp", [HAEntity("light.kitchen", "Kitchen Ceiling Light", "light")], "light.kitchen"),
+        ("φως τραπεζαριες", [HAEntity("light.dining", "Ράγα τραπεζαρίας", "light")], "light.dining"),
+        ("γραφιο", [HAEntity("switch.office", "Πρίζα γραφείου", "switch")], "switch.office"),
+        ("living room", [HAEntity("light.lr", "Living-Room Lamp", "light")], "light.lr"),
+        ("ceiling living room", [HAEntity("light.lr", "Living Room Ceiling Light", "light")], "light.lr"),
+        ("living room ceiling", [HAEntity("light.lr", "Living Room Main Ceiling Light", "light")], "light.lr"),
+        ("bed room light", [HAEntity("light.bedroom", "Bedroom Light", "light")], "light.bedroom"),
+        ("livingroom light", [HAEntity("light.lr", "Living Room Light", "light")], "light.lr"),
+    ],
+)
+def test_fuzzy_fallback_matches_typos_reordering_and_compounds(target, entities, expected_id):
+    matched = resolve_entity(HACommand("", "turn_on", target), entities)
+    assert matched is not None and matched.entity_id == expected_id
+
+
+@pytest.mark.parametrize(
+    "target,entities",
+    [
+        ("living light", [HAEntity("light.dining", "Dining Light", "light")]),
+        ("hall light", [HAEntity("light.wall", "Wall Light", "light")]),
+        ("desk light", [HAEntity("light.deck", "Deck Light", "light")]),
+        ("air", [HAEntity("light.stairs", "Stairs Light", "light")]),
+        ("bedroom lamp", [HAEntity("light.lamp", "Lamp", "light")]),
+        (
+            "kichen",
+            [
+                HAEntity("light.a", "Kitchen Ceiling", "light"),
+                HAEntity("light.b", "Kitchen Table", "light"),
+            ],
+        ),
+    ],
+)
+def test_fuzzy_fallback_rejects_unrelated_or_ambiguous_entities(target, entities):
+    assert resolve_entity(HACommand("", "turn_on", target), entities) is None

@@ -37,11 +37,19 @@ _PERCENT_MARKERS = ("τοις εκατό", "τοις εκατο", "%", "percent"
 
 
 
+_PUNCT_TRANSLATION = str.maketrans({ch: " " for ch in ".,!?;:-_'\"/()[]"})
+
+
 def _normalize(value: str) -> str:
     """Lowercase, strip Greek accents and collapse whitespace."""
     decomposed = unicodedata.normalize("NFD", value.lower())
     stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     return " ".join(stripped.split())
+
+
+def _clean_name(value: str) -> str:
+    """Normalize and replace punctuation/separators with spaces for matching."""
+    return " ".join(_normalize(value).translate(_PUNCT_TRANSLATION).split())
 
 
 @dataclass(frozen=True)
@@ -72,7 +80,8 @@ class HAEntity:
 
 
 def _strip_articles(target: str) -> str:
-    words = target.split()
+    words = [word.strip(".,!?;:") for word in target.split()]
+    words = [word for word in words if word]
     while words and _normalize(words[0]) in _ARTICLES:
         words.pop(0)
     while words and _normalize(words[-1]) in _TRAILING_PREPOSITIONS:
@@ -135,8 +144,9 @@ def parse_ha_command(text: str, keywords: HAKeywords | None = None) -> HACommand
         else:
             return None
         return HACommand("cover", "set_cover_position", _strip_articles(target.strip()), position=percent)
-    english = normalized.removeprefix("please ").removesuffix(" please")
-    words = english.split()
+    english = normalized.strip(".,!?;:").removeprefix("please ").removesuffix(" please").strip(".,!?;:")
+    words = [word.strip(".,!?;:") for word in english.split()]
+    words = [word for word in words if word]
     if words and words[0] in {"turn", "switch"}:
         if len(words) >= 2 and words[1] in {"on", "off"}:
             action, target_words = words[1], words[2:]
@@ -157,13 +167,106 @@ def parse_ha_command(text: str, keywords: HAKeywords | None = None) -> HACommand
     return None
 
 
+def _token_similarity(query: str, candidate: str) -> float:
+    """Similarity between a spoken token and an entity-name token."""
+    if query == candidate:
+        return 1.0
+    ratio = difflib.SequenceMatcher(None, query, candidate).ratio()
+    shorter = min(len(query), len(candidate))
+    diff = abs(len(query) - len(candidate))
+    if shorter >= 4 and (candidate.startswith(query) or query.startswith(candidate)):
+        if diff <= 2:
+            return max(ratio, 0.92)
+        if diff == 3 and shorter >= 5:
+            return max(ratio, 0.88)
+    return ratio
+
+
+def _token_match_score(query_tokens: list[str], cand_tokens: list[str]) -> float:
+    """Order-independent 1-to-1 fuzzy token match score."""
+    if not query_tokens or not cand_tokens or len(query_tokens) > len(cand_tokens):
+        return 0.0
+    pairs: list[tuple[float, int, int]] = [
+        (_token_similarity(q, c), qi, ci)
+        for qi, q in enumerate(query_tokens)
+        for ci, c in enumerate(cand_tokens)
+    ]
+    pairs.sort(key=lambda item: item[0], reverse=True)
+    used_q: set[int] = set()
+    used_c: set[int] = set()
+    matched: list[float] = []
+    for sim, qi, ci in pairs:
+        if qi in used_q or ci in used_c:
+            continue
+        used_q.add(qi)
+        used_c.add(ci)
+        matched.append(sim)
+        if len(matched) == len(query_tokens):
+            break
+    if len(matched) != len(query_tokens):
+        return 0.0
+    min_sim = min(matched)
+    if len(query_tokens) == 1:
+        if min_sim < 0.75:
+            return 0.0
+    elif min_sim < 0.66:
+        return 0.0
+    avg_sim = sum(matched) / len(matched)
+    extra = len(cand_tokens) - len(query_tokens)
+    if extra == 0:
+        if len(query_tokens) >= 2:
+            return min(0.99, avg_sim + 0.04)
+        return avg_sim
+    return max(0.0, avg_sim - 0.03 * extra)
+
+
+def _fuzzy_name_score(
+    target: str,
+    meaningful: str,
+    name: str,
+    generic_words: frozenset[str],
+) -> float:
+    """Fuzzy similarity between a spoken target and a single normalized entity name."""
+    if not name:
+        return 0.0
+    name_tokens = name.split()
+    name_meaningful_tokens = [w for w in name_tokens if w not in generic_words]
+    name_meaningful = " ".join(name_meaningful_tokens)
+
+    if meaningful:
+        query_str = meaningful
+        query_tokens = meaningful.split()
+        cand_str = name_meaningful
+        cand_tokens = name_meaningful_tokens
+    else:
+        query_str = target
+        query_tokens = target.split()
+        cand_str = name
+        cand_tokens = name_tokens
+
+    if not cand_tokens:
+        return 0.0
+
+    # Whole-string similarity, plus space-collapsed for compound/split words ("bed room" vs "bedroom").
+    score = difflib.SequenceMatcher(None, query_str, cand_str).ratio()
+    query_compact = query_str.replace(" ", "")
+    cand_compact = cand_str.replace(" ", "")
+    if query_compact != query_str or cand_compact != cand_str:
+        score = max(score, difflib.SequenceMatcher(None, query_compact, cand_compact).ratio())
+
+    # Order-independent 1-to-1 fuzzy token matching (handles typos, inflections,
+    # reordered words, and extra words on the entity name).
+    score = max(score, _token_match_score(query_tokens, cand_tokens))
+    return score
+
+
 def resolve_entity(
     command: HACommand,
     entities: list[HAEntity],
     threshold: float = 0.82,
     generic_words: frozenset[str] = GENERIC_WORDS,
 ) -> HAEntity | None:
-    """Fuzzy-match the spoken target against entity names, or None if unsure."""
+    """Match the spoken target against entity names: exact first, then fuzzy."""
     wanted_domains = _COVER_DOMAINS if command.domain == "cover" else _ONOFF_DOMAINS
     if command.domain == "" and command.service in {"turn_on", "turn_off"} and _mentions_cover(command.target):
         # "άναψε/σβήσε το ρολό" is a cover command, not a light command.
@@ -172,44 +275,56 @@ def resolve_entity(
         # No name spoken: only act when there is exactly one candidate device.
         candidates = [e for e in entities if e.domain in wanted_domains]
         return candidates[0] if len(candidates) == 1 else None
-    target = _normalize(command.target)
+
+    target = _clean_name(command.target)
+    if not target:
+        return None
     meaningful = " ".join(w for w in target.split() if w not in generic_words).strip()
-    probes = [t for t in (target, meaningful) if t]
-    scored: list[tuple[float, HAEntity]] = []
+
+    prepared: list[tuple[HAEntity, set[str], set[str]]] = []
     for entity in entities:
         if entity.domain not in wanted_domains:
             continue
         # Assist aliases are spoken names too: match them like friendly names.
-        names = {_normalize(entity.friendly_name), _normalize(entity.entity_id.split(".", 1)[1].replace("_", " "))}
-        names.update(_normalize(alias) for alias in entity.aliases if alias.strip())
-        if meaningful and meaningful != target and not any(
-            meaningful in name or difflib.SequenceMatcher(None, meaningful, " ".join(
-                word for word in name.split() if word not in generic_words
-            )).ratio() >= threshold
-            for name in names
-        ):
+        names = {
+            _clean_name(entity.friendly_name),
+            _clean_name(entity.entity_id.split(".", 1)[1]),
+        }
+        names.update(_clean_name(alias) for alias in entity.aliases if alias.strip())
+        names.discard("")
+        if not names:
             continue
-        score = max(
-            1.0 if probe in name else difflib.SequenceMatcher(None, probe, name).ratio()
-            for probe in probes
+        meaningful_names = {
+            " ".join(w for w in name.split() if w not in generic_words).strip()
             for name in names
-        )
-        # Only relax full-name matching when every spoken token has its own close match.
-        target_words = target.split()
-        for name in names:
-            name_words = name.split()
-            if len(target_words) < 2 or len(target_words) != len(name_words):
-                continue
-            matches = [
-                max(((difflib.SequenceMatcher(None, word, candidate).ratio(), index)
-                     for index, candidate in enumerate(name_words)), default=(0.0, -1))
-                for word in target_words
-            ]
-            if min(match[0] for match in matches) >= 0.66 and len({match[1] for match in matches}) == len(matches):
-                score = max(score, min(1.0, sum(match[0] for match in matches) / len(matches) + 0.04))
-        scored.append((score, entity))
-    if not scored:
+        }
+        meaningful_names.discard("")
+        prepared.append((entity, names, meaningful_names))
+
+    if not prepared:
         return None
+
+    # 1. Exact full-name match (unambiguous winner, even if another entity contains it as a prefix).
+    exact_full = [entity for entity, names, _ in prepared if target in names]
+    if exact_full:
+        return exact_full[0] if len(exact_full) == 1 else None
+
+    # 2. Exact match after stripping generic device words (e.g. "bedroom bulbs" -> "Bedroom lamp").
+    if meaningful:
+        exact_meaningful = [
+            entity
+            for entity, names, meaningful_names in prepared
+            if meaningful in names or meaningful in meaningful_names
+        ]
+        if exact_meaningful:
+            return exact_meaningful[0] if len(exact_meaningful) == 1 else None
+
+    # 3. Fuzzy fallback when exact matching fails.
+    scored: list[tuple[float, HAEntity]] = []
+    for entity, names, _ in prepared:
+        score = max(_fuzzy_name_score(target, meaningful, name, generic_words) for name in names)
+        scored.append((score, entity))
+
     scored.sort(key=lambda item: item[0], reverse=True)
     best_score, best = scored[0]
     if best_score < threshold:
