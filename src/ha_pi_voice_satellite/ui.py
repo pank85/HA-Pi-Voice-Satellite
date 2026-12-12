@@ -296,6 +296,13 @@ def _load_values_for_view(config_file: Path) -> tuple[dict[str, dict[str, Any]],
         return default_non_secret_values(), str(exc)
 
 
+def _join_list_field(raw: Any) -> str:
+    """Render a TOML list value as the comma-separated text the UI forms edit."""
+    if isinstance(raw, (list, tuple)):
+        return ", ".join(str(item) for item in raw)
+    return "" if raw is None else str(raw)
+
+
 _HA_STATUS_MESSAGES = {
     "refreshed": "Home Assistant entities refreshed.",
     "failed": "Home Assistant refresh failed. Check the HA URL and token.",
@@ -589,17 +596,9 @@ def create_app(
                 view_values["homeassistant"]["only"] = False
         # Keyword lists are edited as one comma-separated field per keyword set.
         for key in ("on_words", "off_words", "open_words", "close_words", "generic_words"):
-            raw = view_values["homeassistant"].get(key)
-            if isinstance(raw, (list, tuple)):
-                view_values["homeassistant"][key] = ", ".join(str(item) for item in raw)
-            elif raw is None:
-                view_values["homeassistant"][key] = ""
+            view_values["homeassistant"][key] = _join_list_field(view_values["homeassistant"].get(key))
         # STT candidate languages are edited as one comma-separated field too.
-        raw_languages = view_values["stt"].get("languages")
-        if isinstance(raw_languages, (list, tuple)):
-            view_values["stt"]["languages"] = ", ".join(str(item) for item in raw_languages)
-        elif raw_languages is None:
-            view_values["stt"]["languages"] = ""
+        view_values["stt"]["languages"] = _join_list_field(view_values["stt"].get("languages"))
         cache_status = read_cache_status(cache_path_for_config(config_file))
         # Show the effective prompt: the stored override, or the built-in default
         # so it can be inspected and tweaked instead of retyped from memory.
@@ -1041,13 +1040,15 @@ def create_app(
             available = sorted(set(available) | set(list_incomplete_voices(resolved_voices_dir)))
         installed_page = _page(installed, request, "installed_page")
         available_page = _page(available, request, "available_page")
+        view_values = {section: dict(items) for section, items in values.items()}
+        view_values["stt"]["languages"] = _join_list_field(view_values["stt"].get("languages"))
         tts_uri = str(values.get("tts", {}).get("uri", ""))
         return templates.TemplateResponse(
             request,
             "voices.html",
             {
                 "active_page": "speech",
-                "values": values,
+                "values": view_values,
                 "secret_status": _secret_status(),
                 "saved": saved,
                 "installed": installed_page["items"],

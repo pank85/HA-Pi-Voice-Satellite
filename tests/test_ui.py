@@ -872,6 +872,21 @@ async def test_partial_voice_is_offered_for_retry_when_catalog_unavailable(tmp_p
     assert "no restart needed" not in response.text.lower()
 
 
+async def test_voices_page_renders_languages_as_csv(tmp_path: Path) -> None:
+    cfg = tmp_path / "satellite.toml"
+    write_settings_toml(
+        cfg,
+        {"satellite": {"host": "192.0.2.1"}, "stt": {"languages": ["el", "en"]}},
+    )
+    app = create_app(config_path=cfg, env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/voices")
+    assert 'name="stt_languages"' in response.text
+    assert 'data-provider="stt:local"' in response.text
+    assert 'value="el, en"' in response.text
+    assert "&#39;el&#39;" not in response.text
+
+
 def test_compose_provisions_shared_piper_volume_for_ui() -> None:
     import subprocess
     import shutil
