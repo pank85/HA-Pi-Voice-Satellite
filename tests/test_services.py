@@ -718,3 +718,18 @@ async def test_wyoming_stt_sends_configured_language(configured: str, expected: 
     await stt.transcribe(PCM(audio=b"\x01\x00" * 8, rate=16000))
 
     assert Transcribe.from_event(client.sent[0]).language == expected
+
+
+async def test_wyoming_stt_sends_allowed_languages_instead_of_one_language() -> None:
+    client = ScriptedWyomingClient("tcp://192.0.2.20:10300", [Transcript(text="ok").event()])
+    stt = WyomingSTT(
+        _make_settings(stt_language="el", stt_languages=("el", "en")),
+        client_factory=lambda _uri: client,
+    )
+
+    await stt.transcribe(PCM(audio=b"\x01\x00" * 8, rate=16000))
+
+    event = client.sent[0]
+    assert Transcribe.is_type(event.type)
+    assert event.data.get("allowed_languages") == ["el", "en"]
+    assert "language" not in event.data

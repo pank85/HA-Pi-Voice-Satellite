@@ -235,6 +235,37 @@ def test_invalid_extended_settings_rejected(env_key: str, bad_value: str) -> Non
         load_settings(environ=env)
 
 
+def test_stt_languages_parse_normalize_and_round_trip(tmp_path: Path) -> None:
+    from ha_pi_voice_satellite.config import serialize_settings_toml
+
+    defaults = load_settings(environ=_base_env())
+    assert defaults.stt_languages == ()
+
+    cfg = tmp_path / "languages.toml"
+    cfg.write_text(
+        '[satellite]\nhost = "192.0.2.10"\n'
+        '[stt]\nlanguages = ["EL", "en", "el"]\n',
+        encoding="utf-8",
+    )
+    from_toml = load_settings(config_path=str(cfg), environ={})
+    assert from_toml.stt_languages == ("el", "en")
+
+    from_env = load_settings(config_path=str(cfg), environ={"STT_LANGUAGES": "el, EN_gb"})
+    assert from_env.stt_languages == ("el", "en-gb")
+
+    out = tmp_path / "round.toml"
+    out.write_text(serialize_settings_toml(from_toml), encoding="utf-8")
+    assert load_settings(config_path=str(out), environ={}).stt_languages == ("el", "en")
+
+
+@pytest.mark.parametrize("value", ["e", "english", "el, 12", "el, en, !!"])
+def test_invalid_stt_languages_rejected(value: str) -> None:
+    env = _base_env()
+    env["STT_LANGUAGES"] = value
+    with pytest.raises(ConfigError):
+        load_settings(environ=env)
+
+
 def test_write_settings_toml_round_trip(tmp_path: Path) -> None:
     from ha_pi_voice_satellite.config import load_toml_values, write_settings_toml
 

@@ -31,7 +31,7 @@ _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$"
 
 _TOML_SECTIONS: dict[str, frozenset[str]] = {
     "satellite": frozenset({"host", "port"}),
-    "stt": frozenset({"uri", "model", "language"}),
+    "stt": frozenset({"uri", "model", "language", "languages"}),
     "pi": frozenset({"agent_url", "reply_language", "system_prompt"}),
     "tts": frozenset({"uri", "voice", "model", "length_scale"}),
     "homeassistant": frozenset({"url", "only", "on_words", "off_words", "open_words", "close_words", "generic_words"}),
@@ -72,6 +72,7 @@ class Settings:
     stt_uri: str = "tcp://127.0.0.1:10300"
     stt_model: str = "small"
     stt_language: str = "el"
+    stt_languages: tuple[str, ...] = ()
     pi_agent_url: str = "http://127.0.0.1:8091"
     reply_language: str = "el"
     system_prompt: str | None = None
@@ -185,6 +186,26 @@ def _parse_word_list(value: Any, name: str) -> tuple[str, ...] | None:
         if word:
             cleaned.append(word)
     return tuple(cleaned)
+
+
+def _parse_language_list(value: Any, name: str) -> tuple[str, ...]:
+    """Parse candidate STT languages from a TOML array or a comma-separated UI string.
+
+    Order is kept (it doubles as the preference order on a tie) and duplicates
+    are dropped. Codes are lowercased ISO-639-1 style codes, optionally with a
+    region (``el``, ``en``, ``pt-br``).
+    """
+    if value is None:
+        return ()
+    items = _parse_word_list(value, name) or ()
+    languages: list[str] = []
+    for item in items:
+        code = item.strip().lower().replace("_", "-")
+        if not re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]{2,8})?", code):
+            raise ConfigError(f"{name} contains an invalid language code: {item!r}")
+        if code not in languages:
+            languages.append(code)
+    return tuple(languages)
 
 
 def _parse_system_prompt(value: Any, name: str) -> str | None:
@@ -328,6 +349,10 @@ def _build_settings(
         _pick("stt", "language", "STT_LANGUAGE", "el"),
         "stt_language",
     )
+    stt_languages = _parse_language_list(
+        _pick("stt", "languages", "STT_LANGUAGES", None),
+        "stt_languages",
+    )
     ha_url = _validate_uri(
         _pick("homeassistant", "url", "HASS_URL", "http://127.0.0.1:8123"),
         "ha_url",
@@ -422,6 +447,7 @@ def _build_settings(
         stt_uri=stt_uri,
         stt_model=stt_model,
         stt_language=stt_language,
+        stt_languages=stt_languages,
         pi_agent_url=pi_agent_url,
         reply_language=reply_language,
         system_prompt=system_prompt,
@@ -472,6 +498,7 @@ def default_non_secret_values() -> dict[str, dict[str, Any]]:
             "uri": defaults.stt_uri,
             "model": defaults.stt_model,
             "language": defaults.stt_language,
+            "languages": list(defaults.stt_languages),
         },
         "pi": {
             "agent_url": defaults.pi_agent_url,
@@ -534,6 +561,7 @@ def serialize_settings_toml(settings: Settings) -> str:
         f"uri = {json.dumps(settings.stt_uri, ensure_ascii=False)}",
         f"model = {json.dumps(settings.stt_model, ensure_ascii=False)}",
         f"language = {json.dumps(settings.stt_language, ensure_ascii=False)}",
+        f"languages = {json.dumps(list(settings.stt_languages), ensure_ascii=False)}",
         "",
         "[pi]",
         f"agent_url = {json.dumps(settings.pi_agent_url, ensure_ascii=False)}",

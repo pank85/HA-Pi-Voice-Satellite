@@ -594,6 +594,12 @@ def create_app(
                 view_values["homeassistant"][key] = ", ".join(str(item) for item in raw)
             elif raw is None:
                 view_values["homeassistant"][key] = ""
+        # STT candidate languages are edited as one comma-separated field too.
+        raw_languages = view_values["stt"].get("languages")
+        if isinstance(raw_languages, (list, tuple)):
+            view_values["stt"]["languages"] = ", ".join(str(item) for item in raw_languages)
+        elif raw_languages is None:
+            view_values["stt"]["languages"] = ""
         cache_status = read_cache_status(cache_path_for_config(config_file))
         # Show the effective prompt: the stored override, or the built-in default
         # so it can be inspected and tweaked instead of retyped from memory.
@@ -763,6 +769,7 @@ def create_app(
         stt_uri: str = Form(""),
         stt_model: str = Form(""),
         stt_language: str = Form(""),
+        stt_languages: str = Form(""),
         tts_uri: str = Form(""),
         tts_voice: str = Form(""),
         tts_model: str = Form(""),
@@ -800,6 +807,7 @@ def create_app(
                 "uri": stt_uri,
                 "model": stt_model,
                 "language": stt_language,
+                "languages": stt_languages,
             },
             "pi": {
                 "agent_url": pi_agent_url if pi_agent_url is not None else base_values["pi"].get("agent_url", ""),
@@ -1069,7 +1077,8 @@ def create_app(
             "device": {"satellite_host": ("satellite", "host"), "satellite_port": ("satellite", "port"),
                        "ha_url": ("homeassistant", "url")},
             "voice": {"stt_uri": ("stt", "uri"), "stt_model": ("stt", "model"),
-                      "stt_language": ("stt", "language"), "tts_uri": ("tts", "uri"),
+                      "stt_language": ("stt", "language"), "stt_languages": ("stt", "languages"),
+                      "tts_uri": ("tts", "uri"),
                       "tts_voice": ("tts", "voice"), "tts_model": ("tts", "model"),
                       "tts_length_scale": ("tts", "length_scale")},
             "general": {"pi_agent_url": ("pi", "agent_url"),

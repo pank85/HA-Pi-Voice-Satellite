@@ -1013,7 +1013,7 @@ async def test_ha_only_save_requires_new_or_existing_token(tmp_path: Path, monke
 
 @pytest.mark.parametrize("scope,payload,location", [
     ("device", {"satellite_host": "192.0.2.44", "ha_token": ""}, "/device?saved=1"),
-    ("voice", {"stt_language": "en", "tts_model": "model"}, "/voices?saved=1"),
+    ("voice", {"stt_language": "en", "stt_languages": "el, en", "tts_model": "model"}, "/voices?saved=1"),
     ("general", {"pi_agent_url": "http://agent:8091", "llm_model": "m", "ha_only": "false"}, "/?saved=1"),
 ])
 async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, payload: dict[str, str], location: str) -> None:
@@ -1038,6 +1038,7 @@ async def test_scoped_settings_merge_and_redirect(tmp_path: Path, scope: str, pa
             assert values["satellite"]["host"] == "192.0.2.44"
         if scope == "voice":
             assert values["stt"]["language"] == "en"
+            assert values["stt"]["languages"] == ["el", "en"]
             assert values["tts"]["model"] == "model"
         if scope == "general":
             assert values["pi"]["agent_url"] == "http://agent:8091"

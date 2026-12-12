@@ -4,4 +4,7 @@ RUN pip install --no-cache-dir "wyoming-faster-whisper==3.9.1"
 
 EXPOSE 10300
 
-ENTRYPOINT ["python3", "-m", "wyoming_faster_whisper"]
+COPY allowed_languages.py /app/allowed_languages.py
+WORKDIR /app
+
+ENTRYPOINT ["python3", "/app/allowed_languages.py"]

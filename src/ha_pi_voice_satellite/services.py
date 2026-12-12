@@ -201,8 +201,17 @@ class WyomingSTT:
             async with asyncio.timeout(self._settings.request_timeout):
                 await client.connect()
                 language = self._settings.stt_language.strip()
-                transcribe = Transcribe() if language in ("", "auto") else Transcribe(language=language)
-                await client.write_event(transcribe.event())
+                allowed_languages = list(self._settings.stt_languages)
+                if allowed_languages:
+                    # Candidate set for the local Whisper server: it restricts
+                    # its own language detection to these codes. Servers that
+                    # do not know the field simply ignore it.
+                    event = Transcribe().event()
+                    event.data["allowed_languages"] = allowed_languages
+                    await client.write_event(event)
+                else:
+                    transcribe = Transcribe() if language in ("", "auto") else Transcribe(language=language)
+                    await client.write_event(transcribe.event())
                 await client.write_event(
                     AudioStart(
                         rate=pcm.rate,
