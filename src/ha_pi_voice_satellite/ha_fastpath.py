@@ -128,6 +128,25 @@ def _mentions_cover(target: str) -> bool:
     return any(marker in words for marker in _COVER_MARKERS)
 
 
+def _starts_with_keyword(normalized: str, keyword: str) -> bool:
+    """Whether the utterance starts with a keyword, tolerating Greek verb inflection."""
+    word = _normalize(keyword)
+    if not word:
+        return False
+    if normalized == word or normalized.startswith(word + " "):
+        return True
+    # STT writes «ανάψω»/«άναψες» for the keyword «άναψε»: share the stem instead
+    # of demanding the exact form. Only for Greek verb-like keywords.
+    if len(word) >= 4 and word[-1] in "εαοηιουω" and all("\u0370" <= ch <= "\u03ff" for ch in word):
+        stem = word[:-1]
+        first = normalized.split(" ", 1)[0]
+        if first.startswith(stem):
+            rest = first[len(stem):]
+            if 0 < len(rest) <= 3 and all("\u0370" <= ch <= "\u03ff" for ch in rest):
+                return True
+    return False
+
+
 def parse_ha_command(text: str, keywords: HAKeywords | None = None) -> HACommand | None:
     """Parse a spoken HA command; return ``None`` when it is not one."""
     if not isinstance(text, str) or not text.strip():
@@ -137,11 +156,13 @@ def parse_ha_command(text: str, keywords: HAKeywords | None = None) -> HACommand
     percent, without_percent = _extract_percent(normalized)
 
     def _target_after(marker: str, source: str) -> str:
-        index = source.find(marker)
-        return _strip_articles(source[index + len(marker) :].strip())
+        # Drop the keyword's own words from the front: the matched form may be an
+        # inflected variant («ανάψω» for «άναψε»), so searching for the literal
+        # marker would leave the inflection's tail inside the target.
+        return _strip_articles(" ".join(source.split()[len(marker.split()) :]))
 
     def _starts_with_word(word: str) -> bool:
-        return normalized == word or normalized.startswith(word + " ")
+        return _starts_with_keyword(normalized, word)
 
     for word in kw.open_words:
         if _starts_with_word(_normalize(word)):
@@ -238,9 +259,47 @@ def _token_match_score(query_tokens: list[str], cand_tokens: list[str]) -> float
     return max(0.0, avg_sim - 0.03 * extra)
 
 
+def _merged_tokens_match(query_tokens: list[str], cand_tokens: list[str]) -> bool:
+    """Whether the query matches with one spoken token covering two name words.
+
+    STT blends adjacent words («φως τραπεζαρίας» -> «φωστραπεζαρίες»), so one
+    query token has to stand for the concatenation of two adjacent name tokens.
+    The remaining tokens must still line up one-to-one.
+    """
+    if len(query_tokens) + 1 != len(cand_tokens):
+        return False
+    for index in range(len(cand_tokens) - 1):
+        merged = cand_tokens[index] + cand_tokens[index + 1]
+        token = query_tokens[index]
+        if difflib.SequenceMatcher(None, token, merged).ratio() < 0.75:
+            continue
+        # The token must really split between the two words, not just share a
+        # suffix with one of them («φωστραπεζαριες» also looks like
+        # «τραπεζαριας» alone, but «φωστ|ραπεζαριες» covers both).
+        split_ok = any(
+            min(
+                difflib.SequenceMatcher(None, token[:k], cand_tokens[index]).ratio(),
+                difflib.SequenceMatcher(None, token[k:], cand_tokens[index + 1]).ratio(),
+            )
+            >= 0.55
+            for k in range(1, len(token))
+        )
+        if not split_ok:
+            continue
+        rest_q = query_tokens[:index] + query_tokens[index + 1 :]
+        rest_c = cand_tokens[:index] + cand_tokens[index + 2 :]
+        if all(_token_similarity(q, c) >= 0.8 for q, c in zip(rest_q, rest_c)):
+            return True
+    return False
+
+
 def _all_tokens_match(query_tokens: list[str], cand_tokens: list[str]) -> bool:
     """Whether every spoken token has its own sufficiently similar name token."""
-    if not query_tokens or len(query_tokens) > len(cand_tokens):
+    if not query_tokens:
+        return False
+    if _merged_tokens_match(query_tokens, cand_tokens):
+        return True
+    if len(query_tokens) > len(cand_tokens):
         return False
     pairs = sorted(
         (
@@ -261,7 +320,10 @@ def _all_tokens_match(query_tokens: list[str], cand_tokens: list[str]) -> bool:
         matched.append(sim)
         if len(matched) == len(query_tokens):
             break
-    return len(matched) == len(query_tokens) and min(matched) >= 0.8
+    # Covering only part of a longer name needs near-exact similarity: one token
+    # matching one word of a two-word name at 0.8 is not evidence enough.
+    required = 0.9 if len(query_tokens) < len(cand_tokens) else 0.8
+    return len(matched) == len(query_tokens) and min(matched) >= required
 
 
 def _fuzzy_name_score(

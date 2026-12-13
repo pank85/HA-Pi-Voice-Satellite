@@ -53,6 +53,7 @@ def test_normalize_strips_accents_and_case():
         ("άναψε το φως βούδα", HACommand("", "turn_on", "φως βουδα")),
         ("άναψε το φωτιστικό της τραπεζαρίας", HACommand("", "turn_on", "φωτιστικο τραπεζαριας")),
         ("άναψε το φωτιστικό του σαλονιού", HACommand("", "turn_on", "φωτιστικο σαλονιου")),
+        ("Ανάψω το φως τραπεζαρίας.", HACommand("", "turn_on", "φως τραπεζαριας")),
         ("σβήσε το φως βούδα", HACommand("", "turn_off", "φως βουδα")),
         ("turn on the office lamp", HACommand("", "turn_on", "office lamp")),
         ("ανέβασε το ρολό σαλονιού", HACommand("cover", "open_cover", "ρολο σαλονιου")),
@@ -97,6 +98,15 @@ def test_resolve_entity_spoken_light_word_ambiguous_returns_none():
         HAEntity("switch.b", "Φωτιστικό τραπεζαρίας Β", "switch"),
     ]
     assert resolve_entity(HACommand("", "turn_on", "φως τραπεζαρίας"), entities) is None
+
+
+def test_resolve_entity_merged_stt_token_matches_two_name_words():
+    entities = [
+        HAEntity("switch.dining_light", "Φωτιστικό τραπεζαρίας", "switch"),
+        HAEntity("switch.dining_rail", "Ραγα Τραπεζαρίας", "switch"),
+    ]
+    entity = resolve_entity(HACommand("", "turn_on", "φωστραπεζαρίες"), entities)
+    assert entity is not None and entity.entity_id == "switch.dining_light"
 
 
 def test_resolve_entity_ambiguous_returns_none():
