@@ -51,6 +51,8 @@ def test_normalize_strips_accents_and_case():
     "text,expected",
     [
         ("άναψε το φως βούδα", HACommand("", "turn_on", "φως βουδα")),
+        ("άναψε το φωτιστικό της τραπεζαρίας", HACommand("", "turn_on", "φωτιστικο τραπεζαριας")),
+        ("άναψε το φωτιστικό του σαλονιού", HACommand("", "turn_on", "φωτιστικο σαλονιου")),
         ("σβήσε το φως βούδα", HACommand("", "turn_off", "φως βουδα")),
         ("turn on the office lamp", HACommand("", "turn_on", "office lamp")),
         ("ανέβασε το ρολό σαλονιού", HACommand("cover", "open_cover", "ρολο σαλονιου")),
@@ -70,6 +72,13 @@ def test_resolve_entity_exact_and_fuzzy():
     assert command is not None
     entity = resolve_entity(command, [HAEntity(e["entity_id"], e["attributes"]["friendly_name"], e["entity_id"].split(".")[0]) for e in STATES])
     assert entity is not None and entity.entity_id == "light.spot_bouda"
+
+
+def test_resolve_entity_ignores_spoken_articles():
+    entities = [HAEntity("switch.dining_light", "Φωτιστικό τραπεζαρίας", "switch")]
+    command = HACommand("", "turn_on", "φωτιστικό της τραπεζαρίας")
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "switch.dining_light"
 
 
 def test_resolve_entity_ambiguous_returns_none():

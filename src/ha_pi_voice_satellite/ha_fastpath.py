@@ -30,7 +30,7 @@ _COVER_MARKERS = frozenset({
     "curtains", "awning", "awnings", "roller",
 })
 
-_ARTICLES = frozenset({"το", "τη", "την", "τον", "τα", "τις", "τους", "οι", "ο", "η", "the", "a", "an"})
+_ARTICLES = frozenset({"το", "τη", "την", "τον", "τα", "τις", "τους", "οι", "ο", "η", "της", "του", "των", "the", "a", "an"})
 _TRAILING_PREPOSITIONS = frozenset({"στο", "στη", "στην", "στον", "στα", "at", "to", "σε"})
 
 _PERCENT_MARKERS = ("τοις εκατό", "τοις εκατο", "%", "percent")
@@ -80,10 +80,9 @@ class HAEntity:
 
 
 def _strip_articles(target: str) -> str:
+    """Drop article words anywhere in a spoken target, plus trailing prepositions."""
     words = [word.strip(".,!?;:") for word in target.split()]
-    words = [word for word in words if word]
-    while words and _normalize(words[0]) in _ARTICLES:
-        words.pop(0)
+    words = [word for word in words if word and _normalize(word) not in _ARTICLES]
     while words and _normalize(words[-1]) in _TRAILING_PREPOSITIONS:
         words.pop()
     return " ".join(words).strip()
@@ -276,7 +275,7 @@ def resolve_entity(
         candidates = [e for e in entities if e.domain in wanted_domains]
         return candidates[0] if len(candidates) == 1 else None
 
-    target = _clean_name(command.target)
+    target = _strip_articles(_clean_name(command.target))
     if not target:
         return None
     meaningful = " ".join(w for w in target.split() if w not in generic_words).strip()
