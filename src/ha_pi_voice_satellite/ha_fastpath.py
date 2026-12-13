@@ -33,6 +33,22 @@ _COVER_MARKERS = frozenset({
 _ARTICLES = frozenset({"το", "τη", "την", "τον", "τα", "τις", "τους", "οι", "ο", "η", "της", "του", "των", "the", "a", "an"})
 _TRAILING_PREPOSITIONS = frozenset({"στο", "στη", "στην", "στον", "στα", "at", "to", "σε"})
 
+# Spoken device words that stand for a family of entity-name words: "φως" for a
+# "Φωτιστικό", "λάμπα" for a "Lamp". Matching maps the spoken token onto any
+# name token starting with one of these prefixes.
+_DEVICE_SYNONYM_PREFIXES: dict[str, tuple[str, ...]] = {
+    "φως": ("φωτ", "λαμπ"),
+    "φωτα": ("φωτ", "λαμπ"),
+    "φωτιστικο": ("φωτ",),
+    "φωτιστικα": ("φωτ",),
+    "λαμπα": ("λαμπ", "φωτ"),
+    "λαμπακι": ("λαμπ", "φωτ"),
+    "light": ("light", "lamp"),
+    "lights": ("light", "lamp"),
+    "lamp": ("light", "lamp"),
+    "lamps": ("light", "lamp"),
+}
+
 _PERCENT_MARKERS = ("τοις εκατό", "τοις εκατο", "%", "percent")
 
 
@@ -170,6 +186,9 @@ def _token_similarity(query: str, candidate: str) -> float:
     """Similarity between a spoken token and an entity-name token."""
     if query == candidate:
         return 1.0
+    for prefix in _DEVICE_SYNONYM_PREFIXES.get(query, ()):
+        if candidate.startswith(prefix):
+            return 1.0
     ratio = difflib.SequenceMatcher(None, query, candidate).ratio()
     shorter = min(len(query), len(candidate))
     diff = abs(len(query) - len(candidate))
@@ -217,6 +236,32 @@ def _token_match_score(query_tokens: list[str], cand_tokens: list[str]) -> float
             return min(0.99, avg_sim + 0.04)
         return avg_sim
     return max(0.0, avg_sim - 0.03 * extra)
+
+
+def _all_tokens_match(query_tokens: list[str], cand_tokens: list[str]) -> bool:
+    """Whether every spoken token has its own sufficiently similar name token."""
+    if not query_tokens or len(query_tokens) > len(cand_tokens):
+        return False
+    pairs = sorted(
+        (
+            (_token_similarity(q, c), qi, ci)
+            for qi, q in enumerate(query_tokens)
+            for ci, c in enumerate(cand_tokens)
+        ),
+        reverse=True,
+    )
+    used_q: set[int] = set()
+    used_c: set[int] = set()
+    matched: list[float] = []
+    for sim, qi, ci in pairs:
+        if qi in used_q or ci in used_c:
+            continue
+        used_q.add(qi)
+        used_c.add(ci)
+        matched.append(sim)
+        if len(matched) == len(query_tokens):
+            break
+    return len(matched) == len(query_tokens) and min(matched) >= 0.8
 
 
 def _fuzzy_name_score(
@@ -318,7 +363,19 @@ def resolve_entity(
         if exact_meaningful:
             return exact_meaningful[0] if len(exact_meaningful) == 1 else None
 
-    # 3. Fuzzy fallback when exact matching fails.
+    # 3. Every spoken token matched one-to-one against a name token, with spoken
+    #    device words ("φως") accepted for the name's own word ("φωτιστικό").
+    #    A unique winner here beats the fuzzy score, which would see only the
+    #    non-generic remainder ("τραπεζαρίας") and call it ambiguous.
+    aligned = [
+        entity
+        for entity, names, _ in prepared
+        if any(_all_tokens_match(target.split(), name.split()) for name in names)
+    ]
+    if len(aligned) == 1:
+        return aligned[0]
+
+    # 4. Fuzzy fallback when exact matching fails.
     scored: list[tuple[float, HAEntity]] = []
     for entity, names, _ in prepared:
         score = max(_fuzzy_name_score(target, meaningful, name, generic_words) for name in names)

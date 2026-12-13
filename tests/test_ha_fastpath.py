@@ -81,6 +81,24 @@ def test_resolve_entity_ignores_spoken_articles():
     assert entity is not None and entity.entity_id == "switch.dining_light"
 
 
+def test_resolve_entity_spoken_light_word_matches_named_light():
+    entities = [
+        HAEntity("switch.dining_light", "Φωτιστικό τραπεζαρίας", "switch"),
+        HAEntity("switch.dining_rail", "Ραγα Τραπεζαρίας", "switch"),
+        HAEntity("cover.dining_cover", "Ρολό τραπεζαρίας", "cover"),
+    ]
+    entity = resolve_entity(HACommand("", "turn_on", "φως τραπεζαρίας"), entities)
+    assert entity is not None and entity.entity_id == "switch.dining_light"
+
+
+def test_resolve_entity_spoken_light_word_ambiguous_returns_none():
+    entities = [
+        HAEntity("switch.a", "Φωτιστικό τραπεζαρίας Α", "switch"),
+        HAEntity("switch.b", "Φωτιστικό τραπεζαρίας Β", "switch"),
+    ]
+    assert resolve_entity(HACommand("", "turn_on", "φως τραπεζαρίας"), entities) is None
+
+
 def test_resolve_entity_ambiguous_returns_none():
     entities = [HAEntity("light.a", "Φως σαλονιού Α", "light"), HAEntity("light.b", "Φως σαλονιού Β", "light")]
     command = HACommand("", "turn_on", "φως σαλονιου")
