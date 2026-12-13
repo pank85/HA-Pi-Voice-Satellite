@@ -160,6 +160,16 @@ Pi agent chat ~4-5 s, piper ~0.1 s. `medium` is ~7-8 s with no accuracy gain on
 short Greek commands -> do not upsize STT without a GPU. The model loads once
 at container start and stays in RAM while the container runs.
 
+A slow acknowledgement («Το κοιτάζω») is capture + STT, not the LLM: the ack
+is spoken only after the transcript exists. When the VAD never closes the
+turn, capture runs to `max_capture_seconds` and whisper transcribes all of it
+(9-36 s on CPU for a 2-3 s utterance, and garbage transcripts from the
+surrounding noise). `capture_finalized` logs `audio_seconds`, `speech_seconds`,
+`sent_seconds` and `peak_rms`: if `audio_seconds` is far above
+`speech_seconds`, raise `speech_threshold` based on `peak_rms` instead of
+lowering it. Only the speech region plus a 0.3 s margin
+(`SPEECH_TRIM_MARGIN_SECONDS`) is sent to STT.
+
 ## Validating a voice turn end to end
 Prefer an action with an observable side effect (turn on a named light, then check
 its state) over log inspection: it proves mic -> STT -> agent -> tool call even
