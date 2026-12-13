@@ -22,6 +22,9 @@ _LOGGER = logging.getLogger(__name__)
 _allowed_languages: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "allowed_languages", default=()
 )
+_cached_encoder_output: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "cached_encoder_output", default=None
+)
 
 
 def select_language(
@@ -48,23 +51,62 @@ def select_language(
     return best
 
 
-def _detect_probabilities(model: Any, wav_path: Any) -> Any:
-    """Return Whisper's per-language probabilities for a WAV file, or None."""
+def _detect_with_encoder_reuse(model: Any, wav_path: Any) -> tuple[Any, Any]:
+    """Encode the first window once, detect language probabilities, and return both."""
+    from faster_whisper.audio import decode_audio, pad_or_trim
+
+    sampling_rate = model.feature_extractor.sampling_rate
+    audio = decode_audio(str(wav_path), sampling_rate=sampling_rate)
+    features = model.feature_extractor(audio)
+    content_frames = max(0, features.shape[-1] - 1)
+    segment_size = min(model.feature_extractor.nb_max_frames, content_frames)
+    segment = pad_or_trim(features[:, :segment_size])
+    encoder_output = model.encode(segment)
+    results = model.model.detect_language(encoder_output)[0]
+    probabilities = [(token[2:-2], prob) for token, prob in results]
+    return probabilities, encoder_output
+
+
+def _detect_probabilities(model: Any, wav_path: Any, *, reuse_encoder: bool = True) -> tuple[Any, Any]:
+    """Return (probabilities, reusable_encoder_output) for a WAV file, or (None, None)."""
     try:
+        can_reuse = (
+            reuse_encoder
+            and hasattr(model, "feature_extractor")
+            and hasattr(model, "encode")
+            and hasattr(getattr(model, "model", None), "detect_language")
+        )
+        if can_reuse:
+            return _detect_with_encoder_reuse(model, wav_path)
+
         from faster_whisper.audio import decode_audio
 
         audio = decode_audio(str(wav_path), sampling_rate=16000)
         _language, _probability, probabilities = model.detect_language(audio)
+        return probabilities, None
     except Exception:  # noqa: BLE001 - detection must never fail the turn
         _LOGGER.warning("Language detection failed", exc_info=True)
-        return None
-    return probabilities
+        return None, None
 
 
 def install() -> None:
     """Patch the Wyoming faster-whisper server in place."""
+    import faster_whisper
     from wyoming.asr import Transcribe
     from wyoming_faster_whisper import dispatch_handler, faster_whisper_handler
+
+    whisper_model_cls = getattr(faster_whisper, "WhisperModel", None)
+    if whisper_model_cls is not None and hasattr(whisper_model_cls, "encode"):
+        original_encode = whisper_model_cls.encode
+
+        def encode(self: Any, features: Any) -> Any:
+            cached = _cached_encoder_output.get()
+            if cached is not None:
+                _cached_encoder_output.set(None)
+                return cached
+            return original_encode(self, features)
+
+        whisper_model_cls.encode = encode
 
     original_handle_event = dispatch_handler.DispatchEventHandler.handle_event
 
@@ -92,14 +134,23 @@ def install() -> None:
         initial_prompt: str | None = None,
     ) -> str:
         allowed = _allowed_languages.get()
+        encoder_output = None
         if allowed:
-            probabilities = _detect_probabilities(self.model, wav_path)
+            reuse_encoder = not getattr(self, "vad_filter", False)
+            probabilities, encoder_output = _detect_probabilities(
+                self.model, wav_path, reuse_encoder=reuse_encoder
+            )
             if probabilities:
                 language = select_language(probabilities, allowed)
             else:
                 language = (language or allowed[0]).split("-", 1)[0]
             _LOGGER.info("Restricted language detection picked %s from %s", language, list(allowed))
-        return original_transcribe(self, wav_path, language, beam_size, initial_prompt)
+        if encoder_output is not None:
+            _cached_encoder_output.set(encoder_output)
+        try:
+            return original_transcribe(self, wav_path, language, beam_size, initial_prompt)
+        finally:
+            _cached_encoder_output.set(None)
 
     faster_whisper_handler.FasterWhisperTranscriber.transcribe = transcribe
 

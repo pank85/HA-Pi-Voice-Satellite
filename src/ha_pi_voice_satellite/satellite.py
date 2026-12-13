@@ -45,6 +45,8 @@ _LOGGER = logging.getLogger(LOGGER_NAME)
 DEFAULT_FRAME_SIZE = DEFAULT_SAMPLE_WIDTH * DEFAULT_CHANNELS
 DEFAULT_BYTES_PER_SECOND = DEFAULT_SAMPLE_RATE * DEFAULT_FRAME_SIZE
 VAD_FRAME_BYTES = 640  # 20 ms at 16000 Hz, 16-bit mono
+SPEECH_PEAK_FLOOR_RATIO = 0.12  # adaptive silence floor as a fraction of peak speech RMS (~-18 dB)
+SPEECH_RESUME_BYTES = VAD_FRAME_BYTES * 3  # 60 ms of consecutive speech required to reset silence
 PLAYBACK_CHUNK_BYTES = 1024  # 32 ms at 16000 Hz, 16-bit mono
 PLAYBACK_PACE_MARGIN = 1.0  # pace at realtime, on an absolute schedule (no drift)
 PLAYBACK_PREFILL_SECONDS = 0.10  # send this much audio ahead of the schedule to fill the device buffer
@@ -220,6 +222,7 @@ class SatelliteService:
         self._speech_detected = False
         self._vad_start_sent = False
         self._silence_bytes = 0
+        self._resume_speech_bytes = 0
         self._speech_first_offset: int | None = None
         self._speech_last_offset = 0
         self._speech_bytes = 0
@@ -621,6 +624,7 @@ class SatelliteService:
         self._speech_detected = False
         self._vad_start_sent = False
         self._silence_bytes = 0
+        self._resume_speech_bytes = 0
         self._speech_first_offset = None
         self._speech_last_offset = 0
         self._speech_bytes = 0
@@ -806,13 +810,18 @@ class SatelliteService:
                 await self._reject_invalid_audio(gen, turn_id, reason="wav_header_rejected")
                 return
 
-        threshold = self._settings.speech_threshold
+        base_threshold = self._settings.speech_threshold
         buffer_offset = len(self._capture_buffer) - len(accepted)
         for offset in range(0, len(accepted), VAD_FRAME_BYTES):
             frame = accepted[offset : offset + VAD_FRAME_BYTES]
             rms = pcm_rms(frame, width=DEFAULT_SAMPLE_WIDTH)
             if rms > self._peak_rms:
                 self._peak_rms = rms
+            threshold = (
+                max(base_threshold, int(self._peak_rms * SPEECH_PEAK_FLOOR_RATIO))
+                if self._speech_detected
+                else base_threshold
+            )
             if rms >= threshold:
                 if not self._speech_detected:
                     self._speech_detected = True
@@ -824,12 +833,26 @@ class SatelliteService:
                         None,
                     ):
                         return
-                self._silence_bytes = 0
-                if self._speech_first_offset is None:
+                    self._silence_bytes = 0
+                    self._resume_speech_bytes = 0
                     self._speech_first_offset = buffer_offset + offset
-                self._speech_last_offset = buffer_offset + offset + len(frame)
-                self._speech_bytes += len(frame)
+                    self._speech_last_offset = buffer_offset + offset + len(frame)
+                    self._speech_bytes += len(frame)
+                elif self._silence_bytes > 0:
+                    # Require sustained speech before resetting trailing silence so brief
+                    # ambient clicks/pops cannot keep capture open indefinitely.
+                    self._resume_speech_bytes += len(frame)
+                    if self._resume_speech_bytes >= SPEECH_RESUME_BYTES:
+                        self._silence_bytes = 0
+                        self._speech_bytes += self._resume_speech_bytes
+                        self._resume_speech_bytes = 0
+                        self._speech_last_offset = buffer_offset + offset + len(frame)
+                else:
+                    self._silence_bytes = 0
+                    self._speech_last_offset = buffer_offset + offset + len(frame)
+                    self._speech_bytes += len(frame)
             elif self._speech_detected:
+                self._resume_speech_bytes = 0
                 self._silence_bytes += len(frame)
                 if self._silence_bytes >= self._silence_target_bytes:
                     self._finalize_capture(gen, turn_id, reason="vad_silence")

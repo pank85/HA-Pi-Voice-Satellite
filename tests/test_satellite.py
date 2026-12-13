@@ -625,6 +625,90 @@ async def test_capture_trims_silence_around_speech_before_stt() -> None:
     await run_task
 
 
+async def test_vad_adaptive_floor_finalizes_despite_ambient_noise_above_base_threshold() -> None:
+    settings = _make_settings(
+        speech_threshold=700,
+        silence_seconds=0.1,
+        max_capture_seconds=2.0,
+    )
+    clock = FakeClock()
+    harness = _build_autospec_client()
+
+    captured: list[PCM] = []
+
+    class RecordingPipeline:
+        async def respond(self, pcm: PCM) -> PCM | None:
+            captured.append(pcm)
+            return None
+
+    service = SatelliteService(
+        settings,
+        RecordingPipeline(),
+        client_factory=lambda _s: harness.client,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    stop_event = asyncio.Event()
+    run_task = asyncio.create_task(service.run(stop_event))
+    await harness.subscribed.wait()
+
+    assert await harness.handle_start("", 0, VoiceAssistantAudioSettings(), None) == 0
+    # Loud speech sets peak_rms=12000 (adaptive floor 1440), followed by ambient room noise at 1000.
+    await harness.handle_audio(_pcm_bytes(12000, 0.1), b"")
+    await harness.handle_audio(_pcm_bytes(1000, 0.12), b"")
+    await _wait_until_idle(service)
+
+    assert len(captured) == 1
+    assert captured[0].duration_seconds < 0.5
+
+    stop_event.set()
+    await run_task
+
+
+async def test_vad_ignores_brief_noise_spikes_during_trailing_silence() -> None:
+    settings = _make_settings(
+        speech_threshold=500,
+        silence_seconds=0.1,
+        max_capture_seconds=2.0,
+    )
+    clock = FakeClock()
+    harness = _build_autospec_client()
+
+    captured: list[PCM] = []
+
+    class RecordingPipeline:
+        async def respond(self, pcm: PCM) -> PCM | None:
+            captured.append(pcm)
+            return None
+
+    service = SatelliteService(
+        settings,
+        RecordingPipeline(),
+        client_factory=lambda _s: harness.client,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    stop_event = asyncio.Event()
+    run_task = asyncio.create_task(service.run(stop_event))
+    await harness.subscribed.wait()
+
+    assert await harness.handle_start("", 0, VoiceAssistantAudioSettings(), None) == 0
+    await harness.handle_audio(_pcm_bytes(3000, 0.06), b"")
+    # Interleave brief 20 ms spikes inside trailing silence -> must not reset silence timer.
+    await harness.handle_audio(_pcm_bytes(0, 0.04), b"")
+    await harness.handle_audio(_pcm_bytes(2000, 0.02), b"")
+    await harness.handle_audio(_pcm_bytes(0, 0.04), b"")
+    await harness.handle_audio(_pcm_bytes(2000, 0.02), b"")
+    await harness.handle_audio(_pcm_bytes(0, 0.04), b"")
+    await _wait_until_idle(service)
+
+    assert len(captured) == 1
+    assert VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END in [e for e, _ in harness.events]
+
+    stop_event.set()
+    await run_task
+
+
 async def test_odd_byte_chunks_and_duplicate_stop() -> None:
     settings = _make_settings(silence_seconds=0.5, max_capture_seconds=2.0)
     clock = FakeClock()
