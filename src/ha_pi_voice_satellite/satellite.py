@@ -48,6 +48,7 @@ VAD_FRAME_BYTES = 640  # 20 ms at 16000 Hz, 16-bit mono
 PLAYBACK_CHUNK_BYTES = 1024  # 32 ms at 16000 Hz, 16-bit mono
 PLAYBACK_PACE_MARGIN = 1.0  # pace at realtime, on an absolute schedule (no drift)
 PLAYBACK_PREFILL_SECONDS = 0.10  # send this much audio ahead of the schedule to fill the device buffer
+SPEECH_TRIM_MARGIN_SECONDS = 0.3  # keep this much silence around the speech region sent to STT
 _DISCONNECT_TIMEOUT_SECONDS = 2.0
 
 REQUIRED_VOICE_FEATURES = (
@@ -73,6 +74,10 @@ _ALLOWED_LOG_FIELDS = frozenset(
         "text",
         "host",
         "port",
+        "audio_seconds",
+        "speech_seconds",
+        "sent_seconds",
+        "peak_rms",
     }
 )
 
@@ -215,6 +220,10 @@ class SatelliteService:
         self._speech_detected = False
         self._vad_start_sent = False
         self._silence_bytes = 0
+        self._speech_first_offset: int | None = None
+        self._speech_last_offset = 0
+        self._speech_bytes = 0
+        self._peak_rms = 0
         self._capture_start_time = 0.0
         self._last_chunk_time = 0.0
         self._chunk_arrived_event: asyncio.Event | None = None
@@ -612,6 +621,10 @@ class SatelliteService:
         self._speech_detected = False
         self._vad_start_sent = False
         self._silence_bytes = 0
+        self._speech_first_offset = None
+        self._speech_last_offset = 0
+        self._speech_bytes = 0
+        self._peak_rms = 0
         self._capture_start_time = 0.0
         self._last_chunk_time = 0.0
         self._chunk_arrived_event = None
@@ -794,9 +807,12 @@ class SatelliteService:
                 return
 
         threshold = self._settings.speech_threshold
+        buffer_offset = len(self._capture_buffer) - len(accepted)
         for offset in range(0, len(accepted), VAD_FRAME_BYTES):
             frame = accepted[offset : offset + VAD_FRAME_BYTES]
             rms = pcm_rms(frame, width=DEFAULT_SAMPLE_WIDTH)
+            if rms > self._peak_rms:
+                self._peak_rms = rms
             if rms >= threshold:
                 if not self._speech_detected:
                     self._speech_detected = True
@@ -809,6 +825,10 @@ class SatelliteService:
                     ):
                         return
                 self._silence_bytes = 0
+                if self._speech_first_offset is None:
+                    self._speech_first_offset = buffer_offset + offset
+                self._speech_last_offset = buffer_offset + offset + len(frame)
+                self._speech_bytes += len(frame)
             elif self._speech_detected:
                 self._silence_bytes += len(frame)
                 if self._silence_bytes >= self._silence_target_bytes:
@@ -935,7 +955,17 @@ class SatelliteService:
         captured = bytes(self._capture_buffer)
         speech_detected = self._speech_detected
         vad_start_sent = self._vad_start_sent
+        speech_first = self._speech_first_offset
+        speech_last = self._speech_last_offset
+        speech_bytes = self._speech_bytes
+        peak_rms = self._peak_rms
         self._reset_capture_state()
+
+        margin_bytes = int(round(SPEECH_TRIM_MARGIN_SECONDS * DEFAULT_BYTES_PER_SECOND))
+        if speech_first is not None and speech_last > speech_first:
+            sent = captured[max(0, speech_first - margin_bytes) : speech_last + margin_bytes]
+        else:
+            sent = captured
 
         log_event(
             _LOGGER,
@@ -944,6 +974,10 @@ class SatelliteService:
             stage="capture",
             generation=gen,
             reason=reason,
+            audio_seconds=round(len(captured) / DEFAULT_BYTES_PER_SECOND, 2),
+            speech_seconds=round(speech_bytes / DEFAULT_BYTES_PER_SECOND, 2),
+            sent_seconds=round(len(sent) / DEFAULT_BYTES_PER_SECOND, 2),
+            peak_rms=peak_rms,
         )
 
         if not speech_detected or not captured:
@@ -980,7 +1014,7 @@ class SatelliteService:
 
         try:
             pcm = PCM(
-                audio=captured,
+                audio=sent,
                 rate=DEFAULT_SAMPLE_RATE,
                 width=DEFAULT_SAMPLE_WIDTH,
                 channels=DEFAULT_CHANNELS,

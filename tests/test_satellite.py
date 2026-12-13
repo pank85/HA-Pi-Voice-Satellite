@@ -588,6 +588,43 @@ async def test_max_capture_duration_caps_continuous_speech_memory() -> None:
     await run_task
 
 
+async def test_capture_trims_silence_around_speech_before_stt() -> None:
+    settings = _make_settings(silence_seconds=0.5, max_capture_seconds=2.0)
+    clock = FakeClock()
+    harness = _build_autospec_client()
+
+    captured: list[PCM] = []
+
+    class RecordingPipeline:
+        async def respond(self, pcm: PCM) -> PCM | None:
+            captured.append(pcm)
+            return None
+
+    service = SatelliteService(
+        settings,
+        RecordingPipeline(),
+        client_factory=lambda _s: harness.client,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    stop_event = asyncio.Event()
+    run_task = asyncio.create_task(service.run(stop_event))
+    await harness.subscribed.wait()
+
+    assert await harness.handle_start("", 0, VoiceAssistantAudioSettings(), None) == 0
+    await harness.handle_audio(_pcm_bytes(0, 0.5), b"")  # leading silence
+    await harness.handle_audio(_pcm_bytes(4000, 0.1), b"")  # speech
+    await harness.handle_audio(_pcm_bytes(0, 0.5), b"")  # trailing silence -> VAD finalizes
+    await _wait_until_idle(service)
+
+    assert len(captured) == 1
+    # Only the speech region plus the 0.3 s margin each side reaches STT.
+    assert len(captured[0].audio) == max_pcm_bytes(16000, 0.7)
+
+    stop_event.set()
+    await run_task
+
+
 async def test_odd_byte_chunks_and_duplicate_stop() -> None:
     settings = _make_settings(silence_seconds=0.5, max_capture_seconds=2.0)
     clock = FakeClock()
