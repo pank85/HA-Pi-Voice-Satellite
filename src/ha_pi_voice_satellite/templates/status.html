@@ -55,6 +55,16 @@
         </span>
       </div>
       <div class="pi-terminal" id="pi-terminal" aria-label="Interactive Pi terminal"><div class="terminal-host" id="terminal-host"></div></div>
+      <div class="terminal-quick-keys" id="terminal-quick-keys" role="group" aria-label="Terminal quick keys">
+        <span>Quick Keys</span>
+        <button type="button" data-key="enter">Enter</button>
+        <button type="button" data-key="escape">Esc</button>
+        <button type="button" data-key="interrupt">Ctrl+C</button>
+        <button type="button" data-key="tab">Tab</button>
+        <button type="button" data-key="up">Up</button>
+        <button type="button" data-key="down">Down</button>
+        <button type="button" data-key="yes">y + Enter</button>
+      </div>
     </div>
 
     <div class="chat" id="chat-transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="false" tabindex="0">
@@ -146,6 +156,13 @@
   let piTerminal = null;
   let fitAddon = null;
   let terminalSocket = null;
+  const quickKeys = { enter: '\r', escape: '\x1b', interrupt: '\x03', tab: '\t', up: '\x1b[A', down: '\x1b[B', yes: 'y\r' };
+  document.getElementById('terminal-quick-keys').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-key]');
+    if (!button) return;
+    if (!sendInput(quickKeys[button.dataset.key])) showNotice('Terminal disconnected');
+    if (piTerminal) piTerminal.focus();
+  });
   const terminalStatus = document.getElementById('terminal-status');
   const setTerminalStatus = (text, state) => {
     if (!terminalStatus) return;
