@@ -1,5 +1,7 @@
 import select
+import signal
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -51,3 +53,13 @@ def test_terminal_resize_clamps_to_sane_bounds() -> None:
 )
 def test_is_same_origin(origin: str | None, host: str | None, expected: bool) -> None:
     assert is_same_origin(origin, host) is expected
+
+
+def test_resize_signals_process_group() -> None:
+    with TerminalProcess(["sh", "-c", "sleep 5"]) as terminal, patch(
+        "ha_pi_voice_satellite.terminal.os.killpg"
+    ) as killpg:
+        terminal.resize(80, 24)
+        killpg.assert_called_once_with(terminal.pid, signal.SIGWINCH)
+        killpg.side_effect = ProcessLookupError
+        terminal.resize(80, 24)

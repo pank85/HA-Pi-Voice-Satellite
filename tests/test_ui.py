@@ -1563,3 +1563,21 @@ async def test_refresh_and_restart_redirect_to_the_requesting_page(tmp_path: Pat
     assert refresh.headers["location"] == "/ha-fastpath?ha=missing"
     assert restart.headers["location"] == "/advanced?restart=unavailable"
     assert unsafe.headers["location"] == "/?ha=missing"
+
+
+async def test_terminal_put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    app = create_app(config_path=tmp_path / "config", env_path=tmp_path / ".env")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.post("/terminal/put", json={"filename": "../hello.txt", "data_base64": "aGVsbG8="})
+        assert response.status_code == 200
+        result = response.json()
+        path = Path(result["path"])
+        assert result["filename"] == "hello.txt" and result["size"] == 5
+        assert path.read_bytes() == b"hello"
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert (await client.post("/terminal/put", json={"filename": "x", "data_base64": "!"})).status_code == 400
+        assert (await client.post("/terminal/put", json={"filename": "x", "data_base64": base64.b64encode(b"x" * (10 * 1024 * 1024 + 1)).decode()})).status_code == 413
+        assert (await client.post("/terminal/put", headers={"origin": "https://evil.example"}, json={})).status_code == 403

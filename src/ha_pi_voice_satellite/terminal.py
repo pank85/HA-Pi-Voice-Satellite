@@ -97,6 +97,11 @@ class TerminalProcess:
             termios.TIOCSWINSZ,
             struct.pack("HHHH", rows, cols, 0, 0),
         )
+        if self.process.returncode is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGWINCH)
+            except ProcessLookupError:
+                pass
 
     def close(self) -> None:
         if self.process.poll() is None:

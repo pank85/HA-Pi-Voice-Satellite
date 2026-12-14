@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import os
 import re
 import signal
+import tempfile
 import threading
 import time
 from collections import deque
@@ -1282,6 +1285,42 @@ def create_app(
         if wants_json:
             return JSONResponse({"ok": True, "id": session_id}, headers=_NO_STORE_HEADERS)
         return _status_redirect()
+
+    @app.post("/terminal/put")
+    async def terminal_put(request: Request) -> Response:
+        if not is_same_origin(request.headers.get("origin"), request.headers.get("host")):
+            return JSONResponse({"error": "Invalid origin"}, status_code=403)
+        limit = 10 * 1024 * 1024
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 4 * ((limit + 2) // 3) + 4096:
+                return JSONResponse({"error": "File too large"}, status_code=413)
+        try:
+            payload = json.loads(body)
+            filename = payload["filename"]
+            encoded = payload["data_base64"]
+            if not isinstance(filename, str) or not isinstance(encoded, str):
+                raise TypeError("Invalid fields")
+            filename = Path(filename.replace("\\\\", "/")).name
+            if filename in ("", ".", "..") or "\x00" in filename:
+                raise ValueError("Invalid filename")
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, KeyError, TypeError, binascii.Error):
+            return JSONResponse({"error": "Invalid upload"}, status_code=400)
+        if len(data) > limit:
+            return JSONResponse({"error": "File too large"}, status_code=413)
+        directory = Path(tempfile.mkdtemp(prefix="terminal-put-"))
+        path = directory / filename
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(data)
+        except OSError:
+            path.unlink(missing_ok=True)
+            directory.rmdir()
+            return JSONResponse({"error": "Could not save file"}, status_code=400)
+        return JSONResponse({"path": str(path), "filename": filename, "size": len(data)})
 
     @app.websocket("/terminal/ws")
     async def terminal_socket(websocket: WebSocket) -> None:

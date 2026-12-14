@@ -47,11 +47,14 @@
         <span class="terminal-hint">Pi CLI · <code>/login</code> providers · <code>/model</code> models</span>
         <span class="terminal-actions">
           <span class="terminal-status" id="terminal-status" role="status">Not connected</span>
+          <span id="terminal-notice" role="status"></span>
+          <button type="button" id="terminal-attach">Attach</button>
+          <input type="file" id="terminal-file" hidden>
           <button type="button" id="terminal-reconnect">Reconnect</button>
           <button type="button" id="terminal-clear">Clear</button>
         </span>
       </div>
-      <div class="pi-terminal" id="pi-terminal" aria-label="Interactive Pi terminal"></div>
+      <div class="pi-terminal" id="pi-terminal" aria-label="Interactive Pi terminal"><div class="terminal-host" id="terminal-host"></div></div>
     </div>
 
     <div class="chat" id="chat-transcript" role="log" aria-live="polite" aria-relevant="additions" aria-busy="false" tabindex="0">
@@ -104,6 +107,42 @@
   const viewSwitch = document.getElementById('chat-view-switch');
   const viewButtons = viewSwitch ? Array.from(viewSwitch.querySelectorAll('[data-view]')) : [];
   const terminalPanel = document.getElementById('pi-terminal');
+  const terminalHost = document.getElementById('terminal-host');
+  const notice = document.getElementById('terminal-notice');
+  let noticeTimer, resizeTimer, reconnectTimer;
+  let reconnectAttempt = 0, lastCols = 0, lastRows = 0;
+  const reconnectDelays = [1000, 2000, 5000];
+  const showNotice = (message) => {
+    notice.textContent = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.textContent = ''; }, 4000);
+  };
+  const sendInput = (data) => {
+    if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return false;
+    terminalSocket.send(JSON.stringify({ type: 'input', data }));
+    return true;
+  };
+  const attach = async (file) => {
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) { showNotice('File exceeds 10 MiB'); return; }
+    if (!terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) { showNotice('Terminal disconnected'); return; }
+    try {
+      const encoded = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      const response = await fetch('/terminal/put', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name || 'clipboard.png', data_base64: encoded }),
+      });
+      if (!response.ok) throw new Error('Upload failed');
+      const result = await response.json();
+      if (!sendInput(result.path + ' ')) throw new Error('Terminal disconnected');
+      showNotice(`Attached ${result.filename}`);
+    } catch (error) { showNotice(error.message || 'Upload failed'); }
+  };
   let piTerminal = null;
   let fitAddon = null;
   let terminalSocket = null;
@@ -118,15 +157,18 @@
     if (!fitAddon) return;
     try { fitAddon.fit(); } catch { /* the panel may be hidden or unsized */ }
   };
-  const sendResize = () => {
+  const sendResize = (force = false) => {
     if (!piTerminal || !terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
-    terminalSocket.send(JSON.stringify({ type: 'resize', cols: piTerminal.cols, rows: piTerminal.rows }));
+    if (!force && lastCols === piTerminal.cols && lastRows === piTerminal.rows) return;
+    lastCols = piTerminal.cols; lastRows = piTerminal.rows;
+    terminalSocket.send(JSON.stringify({ type: 'resize', cols: lastCols, rows: lastRows }));
   };
   const connectTerminal = () => {
     if (!piTerminal) {
       startTerminal();
       if (!piTerminal) return;
     }
+    clearTimeout(reconnectTimer);
     if (terminalSocket) {
       terminalSocket.onclose = null;
       terminalSocket.close();
@@ -135,7 +177,7 @@
     setTerminalStatus('Connecting…', 'connecting');
     terminalSocket = new WebSocket(`${protocol}//${location.host}/terminal/ws`);
     terminalSocket.binaryType = 'arraybuffer';
-    terminalSocket.onopen = () => { setTerminalStatus('Connected', 'ok'); sendResize(); };
+    terminalSocket.onopen = () => { reconnectAttempt = 0; setTerminalStatus('Connected', 'ok'); sendResize(true); };
     terminalSocket.onmessage = (event) => {
       if (!piTerminal) return;
       if (event.data instanceof ArrayBuffer) piTerminal.write(new Uint8Array(event.data));
@@ -143,8 +185,9 @@
     };
     terminalSocket.onerror = () => setTerminalStatus('Connection error. Use Reconnect.', 'error');
     terminalSocket.onclose = (event) => {
-      setTerminalStatus(`Disconnected (${event.code}). Use Reconnect.`, 'error');
-      if (piTerminal) piTerminal.write('\r\n\x1b[33mTerminal disconnected. Use Reconnect.\x1b[0m\r\n');
+      setTerminalStatus(`Disconnected (${event.code}). Reconnecting…`, 'error');
+      const delay = reconnectDelays[Math.min(reconnectAttempt++, reconnectDelays.length - 1)];
+      reconnectTimer = setTimeout(connectTerminal, delay);
     };
   };
   const startTerminal = () => {
@@ -170,7 +213,38 @@
       });
       fitAddon = typeof FitAddon !== 'undefined' && FitAddon.FitAddon ? new FitAddon.FitAddon() : null;
       if (fitAddon) piTerminal.loadAddon(fitAddon);
-      piTerminal.open(terminalPanel);
+      piTerminal.open(terminalHost);
+      piTerminal.attachCustomKeyEventHandler((event) => {
+        if (event.type !== 'keydown') return true;
+        const key = event.key.toLowerCase();
+        if (key === 'f5' || (event.ctrlKey && event.shiftKey && key === 'r')) return false;
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === 'v') return false;
+        if (event.ctrlKey && event.shiftKey && key === 'c') {
+          event.preventDefault();
+          if (navigator.clipboard) navigator.clipboard.writeText(piTerminal.getSelection()).catch(() => showNotice('Copy failed'));
+          else showNotice('Clipboard unavailable');
+          return false;
+        }
+        if (event.ctrlKey && event.shiftKey && key === 'v') {
+          event.preventDefault();
+          (async () => {
+            try {
+              if (navigator.clipboard.read) {
+                const items = await navigator.clipboard.read();
+                for (const item of items) {
+                  const type = item.types.find((value) => value.startsWith('image/'));
+                  if (type) { await attach(new File([await item.getType(type)], 'clipboard.png', { type })); return; }
+                }
+                for (const item of items) {
+                  if (item.types.includes('text/plain')) { piTerminal.paste(await (await item.getType('text/plain')).text()); return; }
+                }
+              } else { piTerminal.paste(await navigator.clipboard.readText()); }
+            } catch { showNotice('Clipboard unavailable'); }
+          })();
+          return false;
+        }
+        return true;
+      });
       fitTerminal();
       piTerminal.onData((data) => {
         if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) {
@@ -208,6 +282,25 @@
       button.addEventListener('click', () => setView(button.dataset.view, true));
     });
   }
+  const fileInput = document.getElementById('terminal-file');
+  document.getElementById('terminal-attach').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { attach(fileInput.files[0]); fileInput.value = ''; });
+  terminalPanel.addEventListener('paste', (event) => {
+    const item = Array.from(event.clipboardData?.items || []).find((entry) => entry.kind === 'file');
+    if (item) { event.preventDefault(); event.stopPropagation(); attach(item.getAsFile()); }
+  }, true);
+  terminalPanel.addEventListener('dragover', (event) => { event.preventDefault(); terminalPanel.classList.add('drop-active'); });
+  terminalPanel.addEventListener('dragleave', (event) => { if (!terminalPanel.contains(event.relatedTarget)) terminalPanel.classList.remove('drop-active'); });
+  terminalPanel.addEventListener('drop', (event) => {
+    event.preventDefault(); terminalPanel.classList.remove('drop-active');
+    for (const file of event.dataTransfer.files) attach(file);
+  });
+  const scheduleFit = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { fitTerminal(); sendResize(); }, 120);
+  };
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(scheduleFit).observe(terminalHost);
+  document.fonts?.ready.then(scheduleFit);
   const reconnectButton = document.getElementById('terminal-reconnect');
   if (reconnectButton) reconnectButton.addEventListener('click', connectTerminal);
   const clearButton = document.getElementById('terminal-clear');
