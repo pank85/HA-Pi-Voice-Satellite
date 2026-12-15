@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getSystemMessageText } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage, fauxProvider, fauxText } from '@earendil-works/pi-ai/providers/faux';
 import { openConversation } from './runtime.mjs';
@@ -71,9 +72,11 @@ test('per-turn instructions are appended to the Pi system prompt', async () => {
   const { directory, agentDir, faux, models, model, sessionDir, cleanup } = await fixture();
   try {
     let systemPrompt = '';
+    await mkdir(join(agentDir, 'skills', 'project'), { recursive: true });
+    await (await import('node:fs/promises')).writeFile(join(agentDir, 'skills', 'project', 'SKILL.md'), '---\nname: project\ndescription: Project knowledge\n---\nProject details');
     faux.setResponses([
       (context) => {
-        systemPrompt = context.messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n');
+        systemPrompt = context.messages.filter((message) => message.role === 'system').map((message) => getSystemMessageText(message)).join('\n');
         return fauxAssistantMessage([fauxText('ok')]);
       },
     ]);
@@ -82,6 +85,9 @@ test('per-turn instructions are appended to the Pi system prompt', async () => {
       assert.equal(await conversation.complete('Hello', 'turn-1', 'Turn instructions.'), 'ok');
       assert.match(systemPrompt, /Base instructions\./);
       assert.match(systemPrompt, /Turn instructions\./);
+      assert.match(systemPrompt, /Project knowledge/);
+      assert.match(systemPrompt, /Current local date and time:.*UTC[+-]\d{2}:\d{2}/);
+      assert.match(systemPrompt, /read/);
     } finally {
       await conversation.close();
     }
@@ -120,4 +126,93 @@ test('reset starts a fresh conversation and drops the request replay cache', asy
   } finally {
     await cleanup();
   }
+});
+
+
+test('built-in tools remain active alongside custom tools', async () => {
+  const f = await fixture();
+  try {
+    const conversation = await openConversation({ ...f, cwd: f.directory, env: { HASS_URL: 'http://ha.local:8123', HASS_TOKEN: 'secret', SEARXNG_URL: 'http://search.local' } });
+    try { for (const name of ['read', 'bash', 'edit', 'write', 'home_assistant', 'web_search']) assert.ok(conversation.tools().includes(name), name); }
+    finally { await conversation.close(); }
+  } finally { await f.cleanup(); }
+});
+
+test('idle expiry survives restart and does not expire replay requests', async () => {
+  const f = await fixture();
+  let now = 100000000;
+  const options = { ...f, cwd: f.directory, env: { PI_SESSION_IDLE_SECONDS: '1800' }, now: () => now };
+  try {
+    f.faux.setResponses([fauxAssistantMessage([fauxText('one')]), fauxAssistantMessage([fauxText('two')]), fauxAssistantMessage([fauxText('three')])]);
+    let c = await openConversation(options);
+    const original = c.id;
+    await c.complete('one', 'one');
+    now += 1799000;
+    await c.complete('two', 'two');
+    assert.equal(c.id, original);
+    await c.close();
+    now += 1800000;
+    c = await openConversation(options);
+    assert.equal(await c.complete('two', 'two'), 'two');
+    assert.equal(c.id, original);
+    await c.complete('three', 'three');
+    assert.notEqual(c.id, original);
+    await c.close();
+  } finally { await f.cleanup(); }
+});
+
+
+test('idle setting validates values and zero disables reset', async () => {
+  const f = await fixture();
+  try {
+    await assert.rejects(openConversation({ ...f, cwd: f.directory, env: { PI_SESSION_IDLE_SECONDS: '-1' } }), /invalid PI_SESSION_IDLE_SECONDS/);
+    let now = 100000;
+    f.faux.setResponses([fauxAssistantMessage([fauxText('one')]), fauxAssistantMessage([fauxText('two')])]);
+    const c = await openConversation({ ...f, cwd: f.directory, env: { PI_SESSION_IDLE_SECONDS: '0' }, now: () => now });
+    try {
+      const id = c.id;
+      await c.complete('one');
+      now += 999999999;
+      await c.complete('two');
+      assert.equal(c.id, id);
+    } finally { await c.close(); }
+  } finally { await f.cleanup(); }
+});
+
+test('empty idle setting falls back to the 1800 second default', async () => {
+  const f = await fixture();
+  let now = 100000000;
+  try {
+    f.faux.setResponses([fauxAssistantMessage([fauxText('one')]), fauxAssistantMessage([fauxText('two')]), fauxAssistantMessage([fauxText('three')])]);
+    const options = { ...f, cwd: f.directory, env: { PI_SESSION_IDLE_SECONDS: '' }, now: () => now };
+    const c = await openConversation(options);
+    const original = c.id;
+    await c.complete('one', 'one');
+    now += 1799000;
+    await c.complete('two', 'two');
+    assert.equal(c.id, original);
+    now += 1800000;
+    await c.complete('three', 'three');
+    assert.notEqual(c.id, original);
+    await c.close();
+  } finally { await f.cleanup(); }
+});
+
+test('current local time is refreshed on each turn', async () => {
+  const f = await fixture();
+  let now = Date.UTC(2026, 0, 1, 12);
+  const prompts = [];
+  try {
+    f.faux.setResponses(Array.from({ length: 2 }, () => context => {
+      prompts.push(context.messages.filter(m => m.role === 'system').map(getSystemMessageText).join('\n'));
+      return fauxAssistantMessage([fauxText('ok')]);
+    }));
+    const c = await openConversation({ ...f, cwd: f.directory, env: { PI_SESSION_IDLE_SECONDS: '0' }, now: () => now });
+    try {
+      await c.complete('one');
+      now += 60000;
+      await c.complete('two');
+      assert.notEqual([...prompts[0].matchAll(/Current local date and time: [^.]+/g)].at(-1)[0], [...prompts[1].matchAll(/Current local date and time: [^.]+/g)].at(-1)[0]);
+    } finally { await c.close(); }
+  } finally { await f.cleanup(); }
 });

@@ -128,19 +128,17 @@ def write_json_object(path: Path, data: dict[str, object]) -> None:
 
 
 def seed_bundled_skills(agent_dir: Path, source_dir: Path | str | None = None) -> None:
-    """Install skills shipped in the image without overwriting user edits."""
+    """Update only the bundled project skill, leaving other skills untouched."""
     source = Path(source_dir or BUNDLED_SKILLS_DIR)
     if not source.is_dir():
         return
     target_root = agent_dir / 'skills'
     for skill in sorted(source.iterdir()):
-        if not skill.is_dir():
+        if not skill.is_dir() or skill.name != 'ha-pi-voice-satellite':
             continue
         target = target_root / skill.name
-        if target.exists():
-            continue
         target_root.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(skill, target)
+        shutil.copytree(skill, target, dirs_exist_ok=True)
 
 
 def prepare_config(

@@ -71,3 +71,17 @@ request IDs are no longer replayed after a reset.
 The server has **no authentication** and defaults to `127.0.0.1:8091`. Do not
 expose it to untrusted clients or publish it directly.
 Run the offline tests with `npm test --prefix pi-agent`.
+
+## Inactivity and permissions
+
+`PI_SESSION_IDLE_SECONDS` is a non-negative integer, default `1800` (30 minutes);
+`0` disables inactivity resets. On the first new request after the timeout,
+the agent starts a fresh session and clears its request replay cache. Replay
+requests do not reset or extend the session. Old JSONL transcripts remain on disk.
+Activity is persisted across restarts. Configure the system clock and `TZ` for
+accurate local time and timezone in each turn.
+
+Pi has read, bash, edit and write tools in addition to configured integrations.
+These run with the service user privileges and can access its files, environment
+and network. Use a dedicated least-privilege account and keep the unauthenticated
+agent API on loopback; a container is not protection for mounted secrets.

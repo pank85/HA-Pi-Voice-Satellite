@@ -10,6 +10,14 @@ STT (Wyoming whisper or HTTP) -> optional HA fast path -> embedded Pi agent
 (`pi-agent/`) -> TTS (Wyoming piper or HTTP) -> satellite speaker. No
 Home Assistant in the audio or conversation loop.
 
+## Voice response rules
+- Voice turns are spoken through TTS: respond concisely in the requested language,
+  using natural sentences, not Markdown, URLs, lists, emoji or code.
+- Home Assistant is optional and its tool is used for discovery and service calls;
+  never expose credentials, invent entity IDs or claim an action succeeded without
+  a successful tool result. The satellite audio path never goes through HA.
+- Current date and local time are provided at each turn; do not infer them from memory.
+
 ## Layout of the repo
 - Repository: <https://github.com/pank85/HA-Pi-Voice-Satellite> - check `README.md`, `docs/`, `install/` and `firmware/` there for the current project state.
 - Service source: `src/ha_pi_voice_satellite/`; tests: `.venv/bin/python -m pytest`

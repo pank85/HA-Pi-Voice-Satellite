@@ -107,7 +107,7 @@ class PrepareConfigTests(unittest.TestCase):
             entrypoint.prepare_config(env, example_path=example)
             self.assertEqual(config.read_text(), 'custom = true\n')
 
-    def test_seeds_bundled_skills_without_overwriting_user_edits(self):
+    def test_syncs_bundled_skill_without_touching_other_skills(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = self._env(root)
@@ -119,10 +119,14 @@ class PrepareConfigTests(unittest.TestCase):
             entrypoint.prepare_config(env, example_path=example, skills_path=root / 'bundled')
             target = Path(env['PI_CODING_AGENT_DIR']) / 'skills' / 'ha-pi-voice-satellite' / 'SKILL.md'
             self.assertEqual(target.read_text(), 'bundled\n')
+            unrelated = target.parent.parent / 'other' / 'SKILL.md'
+            unrelated.parent.mkdir()
+            unrelated.write_text('keep')
             target.write_text('user edit\n')
             (source / 'SKILL.md').write_text('updated bundle\n')
             entrypoint.seed_bundled_skills(Path(env['PI_CODING_AGENT_DIR']), root / 'bundled')
-            self.assertEqual(target.read_text(), 'user edit\n')
+            self.assertEqual(target.read_text(), 'updated bundle\n')
+            self.assertEqual(unrelated.read_text(), 'keep')
 
 
 class PreparePiCliConfigTests(unittest.TestCase):

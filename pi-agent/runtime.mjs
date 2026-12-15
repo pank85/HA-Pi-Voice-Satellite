@@ -42,15 +42,31 @@ export async function openConversation({
   model,
   instructions = '',
   env = process.env,
+  now = Date.now,
 }) {
   const directory = sessionDir || join(cwd, 'sessions');
   const search = createWebSearch(env);
   const homeAssistant = createHomeAssistant(env);
-  const tools = [];
+  const idleSetting = (env.PI_SESSION_IDLE_SECONDS ?? '').trim() || '1800';
+  const idleSeconds = Number(idleSetting);
+  if (!Number.isSafeInteger(idleSeconds) || idleSeconds < 0 || !/^\d+$/.test(idleSetting)) throw new Error('invalid PI_SESSION_IDLE_SECONDS');
+  const tools = ['read', 'bash', 'edit', 'write'];
   if (search) tools.push('web_search');
   if (homeAssistant) tools.push('home_assistant');
   const requests = loadRequests(directory);
   let turnInstructions = '';
+  let lastActivity = 0;
+  try {
+    const state = JSON.parse(readFileSync(join(directory, 'activity.json'), 'utf8'));
+    if (Number.isFinite(state.timestamp)) lastActivity = state.timestamp;
+  } catch {}
+  const saveActivity = (timestamp) => {
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, 'activity.json');
+    writeFileSync(`${path}.tmp`, JSON.stringify({ timestamp }));
+    renameSync(`${path}.tmp`, path);
+    lastActivity = timestamp;
+  };
 
   const loader = new DefaultResourceLoader({
     cwd,
@@ -58,7 +74,11 @@ export async function openConversation({
     extensionFactories: [
       (pi) => {
         pi.on('before_agent_start', (event) => {
-          event.systemPromptOptions.forceSystemPrompt = [instructions, turnInstructions].filter(Boolean).join('\n\n');
+          const date = new Date(now());
+          const offset = -date.getTimezoneOffset();
+          const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          const utcOffset = `${offset >= 0 ? '+' : '-'}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0')}:${String(Math.abs(offset) % 60).padStart(2, '0')}`;
+          event.systemPromptOptions.appendSystemPrompt = [event.systemPromptOptions.appendSystemPrompt, instructions, turnInstructions, `Current local date and time: ${date.toLocaleString('sv-SE')} (${zone}, UTC${utcOffset}).`].filter(Boolean).join('\n\n');
         });
         if (search) {
           pi.registerTool({
@@ -131,15 +151,26 @@ export async function openConversation({
     pending = result.catch(() => {});
     return result;
   };
+  const resetSession = async () => {
+    unsubscribe();
+    session.dispose();
+    for (const key of Object.keys(requests)) delete requests[key];
+    saveRequests(directory, requests);
+    saveActivity(0);
+    await openSession(SessionManager.create(cwd, directory));
+    return session.sessionId;
+  };
   const complete = (text, requestId, extraInstructions) => enqueue(async () => {
     if (typeof text !== 'string' || !text.trim()) throw new Error('text must be a non-empty string');
     if (requestId && Object.hasOwn(requests, requestId)) return requests[requestId];
+    if (idleSeconds && lastActivity && now() - lastActivity >= idleSeconds * 1000) await resetSession();
     turnInstructions = typeof extraInstructions === 'string' ? extraInstructions : '';
     lastAssistantText = '';
     try {
       await session.prompt(text.trim());
     } finally {
       turnInstructions = '';
+      saveActivity(now());
     }
     const answer = lastAssistantText.trim();
     if (!answer) throw new Error('Pi returned an empty response');
@@ -150,14 +181,7 @@ export async function openConversation({
     }
     return answer;
   });
-  const reset = () => enqueue(async () => {
-    unsubscribe();
-    session.dispose();
-    for (const key of Object.keys(requests)) delete requests[key];
-    saveRequests(directory, requests);
-    await openSession(SessionManager.create(cwd, directory));
-    return session.sessionId;
-  });
+  const reset = () => enqueue(resetSession);
 
   return {
     get id() {

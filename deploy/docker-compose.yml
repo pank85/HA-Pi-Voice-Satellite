@@ -10,6 +10,7 @@ services:
       - path: ../.env
         required: false
     environment:
+      TZ: ${TZ:-Europe/Athens}
       PIPER_PREVIEW_URI: tcp://host.docker.internal:10200
       PIPER_URI: tcp://host.docker.internal:10200
       CONFIG_PATH: /config/satellite.toml

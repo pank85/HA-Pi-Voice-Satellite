@@ -53,7 +53,7 @@ setup can be done fully with AI:
 - debug the HA fast path and the entity cache.
 
 The project ships a skill in `skill/ha-pi-voice-satellite/`; the container
-installs it into `/config/pi-agent/skills/` on first start, so Pi knows how this
+syncs it into `/config/pi-agent/skills/` on every start, so Pi knows how this
 project works without manual copying. See
 [Pi terminal and provider setup](docs/pi-terminal.md).
 

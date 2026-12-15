@@ -130,8 +130,8 @@ set the output sample rate to 48000. See `README.md` for complete settings.
 ## 5. Optional agent skill
 
 The operational skill is in `skill/ha-pi-voice-satellite/`. The container
-installs it into `/config/pi-agent/skills/` on first start; an existing copy is
-left untouched, so replace it manually when you want the bundled version. For
+updates bundled files in `/config/pi-agent/skills/` on every start; local edits
+to those files are overwritten, while unrelated skills are preserved. For
 another coding agent, install or copy that directory into its skills location
 and verify it appears in a new session.
 

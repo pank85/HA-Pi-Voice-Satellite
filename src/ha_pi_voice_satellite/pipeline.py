@@ -84,6 +84,21 @@ def build_voice_style_prompt(language: str = "el", template: str | None = None) 
 
 VOICE_STYLE_PROMPT = build_voice_style_prompt("el")
 
+
+def spoken_text(text: str) -> str:
+    """Convert common Markdown syntax to text suitable for speech."""
+    text = re.sub(r"```[^\n]*\n?([\s\S]*?)```", r"\1", text)
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"(?m)^\s{0,3}(?:#{1,6}\s+|[-+*]\s+|\d+[.)]\s+|>\s*)", "", text)
+    text = re.sub(r"(`+|\*\*|__|\*)(.+?)\1", r"\2", text)
+    text = _ITALIC.sub(r"\1", text)
+    return text.strip()
+
+
+# Underscore emphasis only at word boundaries, so foo_bar_baz and URLs survive.
+_ITALIC = re.compile(r"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)")
+
+
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?;·…])\s+|\n+")
 DEFAULT_SPEECH_CHUNK_CHARS = 400
 
@@ -205,13 +220,14 @@ class ConversationPipeline:
             reply = raw_reply.strip()
             if on_stage is not None:
                 on_stage("intent_end", reply)
-        if not reply:
+        speech = spoken_text(reply)
+        if not reply or not speech:
             return None
 
         if on_stage is not None:
             on_stage("tts_start", reply)
         if on_audio is None:
-            response_pcm = await self._tts.synthesize(reply)
+            response_pcm = await self._tts.synthesize(speech)
             if not isinstance(response_pcm, PCM):
                 raise ServiceError("TTS adapter returned invalid audio object", stage="tts")
             if on_stage is not None:
@@ -220,7 +236,7 @@ class ConversationPipeline:
                 return None
             return response_pcm
 
-        chunks = split_for_speech(reply)
+        chunks = split_for_speech(speech)
         pending: asyncio.Task[PCM] | None = None
         try:
             pending = asyncio.create_task(self._tts.synthesize(chunks[0]))
