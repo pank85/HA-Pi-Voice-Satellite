@@ -366,17 +366,14 @@ def _fuzzy_name_score(
     return score
 
 
-def resolve_entity(
+def _resolve_in_domains(
     command: HACommand,
     entities: list[HAEntity],
-    threshold: float = 0.82,
-    generic_words: frozenset[str] = GENERIC_WORDS,
+    wanted_domains: frozenset[str],
+    threshold: float,
+    generic_words: frozenset[str],
 ) -> HAEntity | None:
-    """Match the spoken target against entity names: exact first, then fuzzy."""
-    wanted_domains = _COVER_DOMAINS if command.domain == "cover" else _ONOFF_DOMAINS
-    if command.domain == "" and command.service in {"turn_on", "turn_off"} and _mentions_cover(command.target):
-        # "άναψε/σβήσε το ρολό" is a cover command, not a light command.
-        wanted_domains = _COVER_DOMAINS
+    """Match the spoken target against entity names in ``wanted_domains``."""
     if not command.target:
         # No name spoken: only act when there is exactly one candidate device.
         candidates = [e for e in entities if e.domain in wanted_domains]
@@ -450,6 +447,44 @@ def resolve_entity(
     if len(scored) > 1 and best_score - scored[1][0] < 0.05:
         return None
     return best
+
+
+def resolve_entity(
+    command: HACommand,
+    entities: list[HAEntity],
+    threshold: float = 0.82,
+    generic_words: frozenset[str] = GENERIC_WORDS,
+) -> HAEntity | None:
+    """Match the spoken target against entity names: exact first, then fuzzy.
+
+    On/off and open/close commands resolve the entity first across every
+    actionable domain; the matched entity's own domain then decides the
+    service. A cover is preferred only as a tie-breaker when the spoken target
+    or the verb points at a cover, never as a filter that hides other matches.
+    """
+    if command.service == "set_cover_position":
+        # Position commands only make sense for covers.
+        return _resolve_in_domains(
+            command, entities, _COVER_DOMAINS, threshold, generic_words
+        )
+    cover_oriented = command.domain in _COVER_DOMAINS
+    if not command.target:
+        # No name spoken: only act when there is exactly one candidate device.
+        wanted_domains = _COVER_DOMAINS if cover_oriented else _ONOFF_DOMAINS
+        return _resolve_in_domains(
+            command, entities, wanted_domains, threshold, generic_words
+        )
+
+    prefer_cover = cover_oriented or _mentions_cover(command.target)
+    non_cover = _resolve_in_domains(
+        command, entities, _ONOFF_DOMAINS, threshold, generic_words
+    )
+    cover = _resolve_in_domains(
+        command, entities, _COVER_DOMAINS, threshold, generic_words
+    )
+    if prefer_cover:
+        return cover if cover is not None else non_cover
+    return non_cover if non_cover is not None else cover
 
 
 _CONFIRMATIONS = {
@@ -653,10 +688,13 @@ class HAFastPath:
             return None
         service = command.service
         domain = entity.domain
-        if domain == "cover" and service == "turn_on":
-            service = "open_cover"
-        elif domain == "cover" and service == "turn_off":
-            service = "close_cover"
+        # The matched entity's domain decides the service: an open/close verb
+        # on a switch is turn_on/turn_off, an on/off verb on a cover is
+        # open_cover/close_cover.
+        if service in {"turn_on", "open_cover"}:
+            service = "open_cover" if domain == "cover" else "turn_on"
+        elif service in {"turn_off", "close_cover"}:
+            service = "close_cover" if domain == "cover" else "turn_off"
         body: dict[str, object] = {"entity_id": entity.entity_id}
         if service == "set_cover_position":
             body["position"] = command.position

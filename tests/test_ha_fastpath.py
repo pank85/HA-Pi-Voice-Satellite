@@ -491,3 +491,153 @@ def test_fuzzy_fallback_matches_typos_reordering_and_compounds(target, entities,
 )
 def test_fuzzy_fallback_rejects_unrelated_or_ambiguous_entities(target, entities):
     assert resolve_entity(HACommand("", "turn_on", target), entities) is None
+
+
+# --- entity-first resolution for open/close and on/off verbs -----------------
+
+SPOT_SWITCH = HAEntity("switch.spot_esochi", "Σποτ Βούδας", "switch")
+SALON_COVER = HAEntity("cover.rolo_salon", "Ρολό σαλονιού", "cover")
+
+# A configuration where the open/close verbs are the ones that used to lock the
+# command to the cover domain.
+OPEN_CLOSE_KEYWORDS = HAKeywords(
+    open_words=("αναψε", "ανοιξε"),
+    close_words=("σβησε", "κλεισε"),
+    on_words=(),
+    off_words=(),
+)
+
+
+@pytest.mark.parametrize(
+    "text,expected_verb_service",
+    [
+        ("Αναψέ το Βούδα.", "open_cover"),
+        ("Άνοιξε το Βούδα", "open_cover"),
+        ("Σβήσε το Βούδα.", "close_cover"),
+        ("Κλείσε το Βούδα", "close_cover"),
+    ],
+)
+def test_open_close_verbs_resolve_non_cover_entity_first(text, expected_verb_service):
+    command = parse_ha_command(text, OPEN_CLOSE_KEYWORDS)
+    assert command is not None and command.service == expected_verb_service
+    entity = resolve_entity(
+        command, [SPOT_SWITCH, SALON_COVER], generic_words=OPEN_CLOSE_KEYWORDS.generic_words
+    )
+    assert entity is not None and entity.entity_id == "switch.spot_esochi"
+
+
+@pytest.mark.parametrize(
+    "text,expected_service",
+    [
+        ("Άνοιξε το Βούδα", "turn_on"),
+        ("Κλείσε το Βούδα", "turn_off"),
+    ],
+)
+def test_onoff_verbs_still_resolve_non_cover_entity(text, expected_service):
+    command = parse_ha_command(text)
+    assert command is not None
+    entity = resolve_entity(command, [SPOT_SWITCH, SALON_COVER])
+    assert entity is not None and entity.entity_id == "switch.spot_esochi"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text,expected_service,expected_reply",
+    [
+        ("Αναψέ το Βούδα.", "turn_on", "Έτοιμο, άναψα το Σποτ Βούδας."),
+        ("Κλείσε το Βούδα", "turn_off", "Έτοιμο, έκλεισα το Σποτ Βούδας."),
+    ],
+)
+async def test_handle_open_close_verbs_call_switch_services(
+    text, expected_service, expected_reply
+):
+    requests: list[httpx.Request] = []
+
+    async def provider() -> list[HAEntity]:
+        return [SPOT_SWITCH, SALON_COVER]
+
+    async with _client(requests) as client:
+        fastpath = HAFastPath(
+            "http://ha.local:8123",
+            "tok",
+            http_client=client,
+            keywords=OPEN_CLOSE_KEYWORDS,
+            entity_provider=provider,
+        )
+        reply = await fastpath.handle(text)
+    assert reply == expected_reply
+    calls = [r for r in requests if r.url.path.startswith("/api/services/")]
+    assert len(calls) == 1
+    assert calls[0].url.path == f"/api/services/switch/{expected_service}"
+    assert json.loads(calls[0].content)["entity_id"] == "switch.spot_esochi"
+
+
+@pytest.mark.parametrize("keywords", [HAKeywords(), OPEN_CLOSE_KEYWORDS])
+@pytest.mark.parametrize(
+    "text",
+    ["Άνοιξε το ρολό", "Κλείσε το ρολό", "Άναψε το ρολό"],
+)
+def test_cover_targets_still_resolve_to_cover(keywords, text):
+    command = parse_ha_command(text, keywords)
+    assert command is not None
+    entity = resolve_entity(
+        command, [SPOT_SWITCH, SALON_COVER], generic_words=keywords.generic_words
+    )
+    assert entity is not None and entity.entity_id == "cover.rolo_salon"
+
+
+@pytest.mark.asyncio
+async def test_handle_open_verb_on_cover_calls_open_cover():
+    requests: list[httpx.Request] = []
+
+    async def provider() -> list[HAEntity]:
+        return [SPOT_SWITCH, SALON_COVER]
+
+    async with _client(requests) as client:
+        fastpath = HAFastPath(
+            "http://ha.local:8123",
+            "tok",
+            http_client=client,
+            keywords=OPEN_CLOSE_KEYWORDS,
+            entity_provider=provider,
+        )
+        reply = await fastpath.handle("Άνοιξε το ρολό")
+    assert reply == "Έτοιμο, άνοιξα το Ρολό σαλονιού."
+    calls = [r for r in requests if r.url.path.startswith("/api/services/")]
+    assert len(calls) == 1
+    assert calls[0].url.path == "/api/services/cover/open_cover"
+
+
+def test_cover_oriented_verb_breaks_tie_towards_cover():
+    entities = [
+        HAEntity("cover.salon", "Σαλόνι", "cover"),
+        HAEntity("light.salon", "Σαλόνι", "light"),
+    ]
+    command = parse_ha_command(
+        "Άνοιξε το Σαλόνι", HAKeywords(open_words=("ανοιξε",), on_words=())
+    )
+    assert command is not None
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "cover.salon"
+
+
+def test_spoken_cover_word_breaks_tie_towards_cover():
+    entities = [
+        HAEntity("cover.salon", "Σαλόνι", "cover"),
+        HAEntity("light.salon", "Σαλόνι", "light"),
+    ]
+    command = parse_ha_command("Άναψε το ρολό Σαλόνι")
+    assert command is not None
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "cover.salon"
+
+
+def test_without_cover_hint_non_cover_wins_the_tie():
+    entities = [
+        HAEntity("cover.salon", "Σαλόνι", "cover"),
+        HAEntity("light.salon", "Σαλόνι", "light"),
+    ]
+    command = parse_ha_command("Άναψε το Σαλόνι")
+    assert command is not None
+    entity = resolve_entity(command, entities)
+    assert entity is not None and entity.entity_id == "light.salon"
