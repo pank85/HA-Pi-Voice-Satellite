@@ -7,6 +7,10 @@ environment and recovery, and `docs/prompts/firmware.md` is the AI-assisted
 build/flash runbook. Stock firmware should not be assumed to expose a
 wake-word selector or the required speaker capability.
 
+Building the firmware inside the container, downloading the image, and
+OTA-flashing it is documented in
+[`firmware-build-and-flash.md`](firmware-build-and-flash.md).
+
 The bundled custom firmware has no wake-word model selector: its phrase model
 is `okay_nabu`. Its separate `Wake word sensitivity` control is not a model
 selector. The UI can show a wake-word selector only if the connected firmware

@@ -24,6 +24,13 @@ services:
       PI_SESSION_DIR: /data/sessions
       PI_WORKSPACE: /data
       PI_CODING_AGENT_DIR: /config/pi-agent
+      # Persistent ESPHome caches: the first build downloads the ESP-IDF
+      # toolchain here and later builds reuse it.
+      ESPHOME_DATA_DIR: ${ESPHOME_DATA_DIR:-/data/firmware/.esphome}
+      XDG_CACHE_HOME: ${XDG_CACHE_HOME:-/data/esphome-cache}
+      FIRMWARE_SRC_DIR: /app/firmware-src
+      FIRMWARE_WORK_DIR: /data/firmware/work
+      FIRMWARE_OUT_DIR: /data/firmware/out
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped

@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
-from . import firmware_ota
+from . import firmware_build, firmware_ota
 from .config import (
     RUNTIME_ENV_KEYS,
     SUPPORTED_SAMPLE_RATES,
@@ -214,6 +214,64 @@ def _session_log_signature(log_path: Path | None) -> tuple[int, int] | None:
     except OSError:
         return None
     return (info.st_mtime_ns, info.st_size)
+
+
+def _sse(event: str, payload: Mapping[str, Any]) -> str:
+    """Format one server-sent event with a JSON payload."""
+    return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+
+def _format_built_at(value: str) -> str:
+    """Render an ISO build timestamp as a compact UTC label."""
+    if not value:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return str(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _artifact_view(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Add display-only fields to build metadata without changing the stored JSON."""
+    if not metadata:
+        return None
+    view = dict(metadata)
+    view["built_at_display"] = _format_built_at(str(metadata.get("built_at", "")))
+    return view
+
+
+async def _firmware_event_stream(
+    request: Request,
+    builder: firmware_build.FirmwareBuilder,
+    *,
+    keep_alive: float = 15.0,
+) -> AsyncIterator[str]:
+    """Stream build log lines and status changes until the client leaves."""
+    yield "retry: 3000\n\n"
+    queue = builder.subscribe()
+    try:
+        snapshot = builder.status()
+        yield _sse(
+            "status",
+            {
+                "event": "status",
+                "state": snapshot["state"],
+                "error": snapshot["error"],
+                "artifact": _artifact_view(snapshot["artifact"]),
+            },
+        )
+        while not await request.is_disconnected():
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=keep_alive)
+            except TimeoutError:
+                yield ": keep-alive\n\n"
+                continue
+            yield _sse(str(event.get("event", "message")), event)
+    finally:
+        builder.unsubscribe(queue)
 
 
 async def _session_event_stream(
@@ -507,6 +565,8 @@ def create_app(
     firmware_path: str | Path | None = None,
     backup_dir: str | Path | None = None,
     ota_flash: Callable[[str, Path], firmware_ota.FlashResult] | None = None,
+    firmware_builder: firmware_build.FirmwareBuilder | None = None,
+    built_firmware_path: str | Path | None = None,
     terminal_command: Sequence[str] | None = None,
 ) -> FastAPI:
     """Create the FastAPI web UI application."""
@@ -521,6 +581,20 @@ def create_app(
         Path(backup_dir) if backup_dir is not None else config_file.parent / "backups"
     )
     flash_image = ota_flash or firmware_ota.flash_firmware
+    resolved_builder = firmware_builder or firmware_build.FirmwareBuilder(
+        src_dir=os.environ.get("FIRMWARE_SRC_DIR", firmware_build.DEFAULT_SRC_DIR),
+        work_dir=os.environ.get("FIRMWARE_WORK_DIR", firmware_build.DEFAULT_WORK_DIR),
+        out_dir=os.environ.get("FIRMWARE_OUT_DIR", firmware_build.DEFAULT_OUT_DIR),
+        yaml_override=Path(
+            os.environ.get("FIRMWARE_YAML_OVERRIDE", firmware_build.DEFAULT_YAML_OVERRIDE)
+        ),
+        env_file=env_file,
+    )
+    resolved_built_firmware_path = (
+        Path(built_firmware_path)
+        if built_firmware_path is not None
+        else resolved_builder.artifact_path
+    )
     resolved_log_path = Path(log_path) if log_path is not None else None
     resolved_status_path = Path(status_path) if status_path is not None else None
     if piper_voices_dir is not None:
@@ -570,7 +644,8 @@ def create_app(
         if request.method == "POST" and request.url.path in {
             "/settings", "/settings/device", "/settings/voice", "/settings/general",
             "/settings/home-assistant", "/settings/ha-fastpath", "/settings/advanced", "/ha/refresh", "/restart",
-            "/device/flash/prepare", "/device/flash"
+            "/device/flash/prepare", "/device/flash",
+            "/device/firmware/build", "/device/firmware/build/cancel",
         } and _cross_origin(request):
             return Response(status_code=403, headers=_NO_STORE_HEADERS)
         return await call_next(request)
@@ -891,7 +966,8 @@ def create_app(
                              status_code: int = 200, status: str = "",
                              flash_backup: str = "", flash_status: str = "",
                              flash_status_error: bool = False,
-                             flash_ready: bool = False) -> Response:
+                             flash_ready: bool = False,
+                             flash_source: str = "bundled") -> Response:
         try:
             controls = await (device_list or list_device_controls)(_device_settings())
         except Exception:
@@ -899,16 +975,35 @@ def create_app(
             if error is None:
                 error = "Device unavailable. Check the connection and settings."
         controls_page = _page(controls, request, "page")
+        build_status = resolved_builder.status()
+        bundled_firmware = firmware_ota.firmware_info(resolved_firmware_path)
+        built_firmware = firmware_ota.firmware_info(resolved_built_firmware_path)
+        flash_source = (flash_source or "bundled").strip().lower()
+        if flash_source not in ("bundled", "built"):
+            flash_source = "bundled"
+        if flash_source == "bundled" and bundled_firmware is None and built_firmware is not None:
+            flash_source = "built"
         return templates.TemplateResponse(
             request, "device.html",
             {"active_page": "satellite", "controls": controls_page["items"], "controls_page": controls_page,
              "values": values, "secret_status": _secret_status(), "saved": saved, "error": error,
-             "firmware": firmware_ota.firmware_info(resolved_firmware_path),
+             "firmware": bundled_firmware,
+             "built_firmware": built_firmware,
+             "build_state": build_status["state"], "build_error": build_status["error"],
+             "build_logs": "\n".join(build_status["logs"][-200:]),
+             "build_artifact": _artifact_view(build_status["artifact"]),
+             "flash_source": flash_source,
              "flash_backup": flash_backup, "flash_status": flash_status,
              "flash_status_error": flash_status_error, "flash_ready": flash_ready,
              "status": {"sent": "Command submitted.", "failed": "Unable to submit the command."}.get(status)},
             status_code=status_code, headers=_NO_STORE_HEADERS,
         )
+
+    def _firmware_image(source: str) -> tuple[Path, str]:
+        """Pick the OTA image for a flash request, defaulting to the bundled one."""
+        if (source or "bundled").strip().lower() == "built":
+            return resolved_built_firmware_path, "built"
+        return resolved_firmware_path, "bundled"
 
     @app.get("/device", response_class=HTMLResponse)
     async def device_page(request: Request, status: str = "", saved: bool = False,
@@ -930,8 +1025,10 @@ def create_app(
         )
 
     @app.post("/device/flash/prepare")
-    async def prepare_flash(request: Request, confirm_host: str = Form("")) -> Response:
+    async def prepare_flash(request: Request, confirm_host: str = Form(""),
+                            source: str = Form("bundled")) -> Response:
         values, load_error = _load_values_for_view(config_file)
+        image, flash_source = _firmware_image(source)
         try:
             host = _device_settings().satellite_host
         except Exception:
@@ -941,34 +1038,39 @@ def create_app(
         if confirm_host.strip() != host:
             return await _render_device(
                 request, values=values,
-                error="Type the satellite host exactly to confirm the backup.", status_code=422
+                error="Type the satellite host exactly to confirm the backup.", status_code=422,
+                flash_source=flash_source,
             )
-        if firmware_ota.firmware_info(resolved_firmware_path) is None:
+        if firmware_ota.firmware_info(image) is None:
             return await _render_device(
                 request, values=values,
-                error="No firmware image is bundled in this container.", status_code=422
+                error=f"No {flash_source} firmware image is available.", status_code=422,
+                flash_source=flash_source,
             )
         try:
             backup = await asyncio.to_thread(
                 firmware_ota.create_pre_flash_backup,
-                config_file.parent, resolved_backup_dir, resolved_firmware_path,
+                config_file.parent, resolved_backup_dir, image,
                 device_host=host,
             )
         except OSError as exc:
             return await _render_device(
                 request, values=values,
-                error=f"Could not create the pre-flash backup: {exc}", status_code=500
+                error=f"Could not create the pre-flash backup: {exc}", status_code=500,
+                flash_source=flash_source,
             )
         return await _render_device(
             request, values=values, error=load_error,
-            flash_backup=backup.name, flash_ready=True,
+            flash_backup=backup.name, flash_ready=True, flash_source=flash_source,
             flash_status="Backup created. Download and keep it, then confirm the flash.",
         )
 
     @app.post("/device/flash")
     async def confirm_flash(request: Request, backup: str = Form("", max_length=120),
-                            confirm_host: str = Form("")) -> Response:
+                            confirm_host: str = Form(""),
+                            source: str = Form("bundled")) -> Response:
         values, load_error = _load_values_for_view(config_file)
+        image, flash_source = _firmware_image(source)
         try:
             host = _device_settings().satellite_host
         except Exception:
@@ -977,7 +1079,7 @@ def create_app(
             )
         if confirm_host.strip() != host:
             return await _render_device(
-                request, values=values, flash_backup=backup,
+                request, values=values, flash_backup=backup, flash_source=flash_source,
                 error="Type the satellite host exactly to confirm the flash.", status_code=422
             )
         if not firmware_ota.BACKUP_NAME_RE.fullmatch(backup) or not (
@@ -986,13 +1088,19 @@ def create_app(
             return await _render_device(
                 request, values=values,
                 error="The pre-flash backup was not found. Create and download it first.",
-                status_code=422,
+                status_code=422, flash_source=flash_source,
             )
-        result = await asyncio.to_thread(flash_image, host, resolved_firmware_path)
+        if firmware_ota.firmware_info(image) is None:
+            return await _render_device(
+                request, values=values, flash_backup=backup, flash_ready=True,
+                flash_source=flash_source,
+                error=f"No {flash_source} firmware image is available.", status_code=422,
+            )
+        result = await asyncio.to_thread(flash_image, host, image)
         if not result.ok:
             return await _render_device(
                 request, values=values, error=result.message, status_code=502,
-                flash_backup=backup, flash_ready=True,
+                flash_backup=backup, flash_ready=True, flash_source=flash_source,
             )
         return RedirectResponse(
             url=f"/device?flash=ok&backup={quote(backup)}",
@@ -1009,6 +1117,53 @@ def create_app(
             return Response(status_code=404, headers=_NO_STORE_HEADERS)
         return FileResponse(
             path, media_type="application/zip", filename=name, headers=_NO_STORE_HEADERS
+        )
+
+    @app.post("/device/firmware/build")
+    async def start_firmware_build() -> Response:
+        started = await resolved_builder.start()
+        payload = resolved_builder.status()
+        payload.pop("logs", None)
+        payload["started"] = started
+        return JSONResponse(
+            payload, status_code=202 if started else 409, headers=_NO_STORE_HEADERS
+        )
+
+    @app.post("/device/firmware/build/cancel")
+    async def cancel_firmware_build() -> Response:
+        cancelled = await resolved_builder.cancel()
+        return JSONResponse(
+            {"cancelled": cancelled},
+            status_code=202 if cancelled else 409,
+            headers=_NO_STORE_HEADERS,
+        )
+
+    @app.get("/device/firmware/build/status")
+    async def firmware_build_status() -> JSONResponse:
+        payload = resolved_builder.status()
+        payload["artifact"] = _artifact_view(payload.get("artifact"))
+        if payload.get("artifact"):
+            payload["artifact"]["download_url"] = "/device/firmware/built/download"
+        return JSONResponse(payload, headers=_NO_STORE_HEADERS)
+
+    @app.get("/device/firmware/build/events")
+    async def firmware_build_events(request: Request) -> Response:
+        return StreamingResponse(
+            _firmware_event_stream(request, resolved_builder),
+            media_type="text/event-stream",
+            headers={**_NO_STORE_HEADERS, "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/device/firmware/built/download")
+    async def download_built_firmware() -> Response:
+        path = resolved_built_firmware_path
+        if not path.is_file() or path.stat().st_size <= 0:
+            return Response(status_code=404, headers=_NO_STORE_HEADERS)
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename="firmware.ota.bin",
+            headers=_NO_STORE_HEADERS,
         )
 
     @app.post("/device/{key:int}")

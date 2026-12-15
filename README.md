@@ -71,16 +71,26 @@ ESPHome satellite
 
 ## Documentation
 
+Every guide in the repository, including the AI-assisted runbooks under
+[`docs/prompts/`](docs/prompts/):
+
 | Topic | Where |
 | --- | --- |
 | Deployment, volumes, security | [docs/deployment.md](docs/deployment.md) |
 | Web UI pages and LLM settings | [docs/web-ui.md](docs/web-ui.md) |
 | Conversation modes, fast path, env vars | [docs/configuration.md](docs/configuration.md) |
 | Pi terminal, providers and models | [docs/pi-terminal.md](docs/pi-terminal.md) |
-| Firmware and hardware | [docs/firmware.md](docs/firmware.md), [firmware/README.md](firmware/README.md) |
+| Firmware and hardware | [docs/firmware.md](docs/firmware.md) |
+| Build firmware in the container and OTA-flash it | [docs/firmware-build-and-flash.md](docs/firmware-build-and-flash.md) |
+| Voice PE firmware source, build and recovery | [firmware/README.md](firmware/README.md) |
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Source development | [docs/development.md](docs/development.md) |
 | Step-by-step install | [INSTALL.md](INSTALL.md), [install/](install/) |
+| AI runbooks (firmware, container, troubleshooting) | [docs/prompts/firmware.md](docs/prompts/firmware.md), [docs/prompts/container.md](docs/prompts/container.md), [docs/prompts/troubleshooting.md](docs/prompts/troubleshooting.md) |
+| Project rules for AI agents | [AGENTS.md](AGENTS.md) |
+
+The container's bundled Pi skill lives in
+[`skill/ha-pi-voice-satellite/`](skill/ha-pi-voice-satellite/).
 
 ## Security
 

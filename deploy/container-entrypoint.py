@@ -48,6 +48,14 @@ DEFAULTS = {
     'PI_WORKSPACE': '/data',
     'PI_CODING_AGENT_DIR': '/config/pi-agent',
     'PI_AGENT_STARTUP_TIMEOUT': '30',
+    # In-container firmware builds. ESPHome's build tree and PlatformIO's
+    # package/toolchain downloads live on the /data volume so they survive
+    # container recreations.
+    'ESPHOME_DATA_DIR': '/data/firmware/.esphome',
+    'XDG_CACHE_HOME': '/data/esphome-cache',
+    'FIRMWARE_SRC_DIR': '/app/firmware-src',
+    'FIRMWARE_WORK_DIR': '/data/firmware/work',
+    'FIRMWARE_OUT_DIR': '/data/firmware/out',
 }
 
 RESTART_DELAY_SECONDS = 2.0
@@ -151,6 +159,9 @@ def prepare_config(
         Path(env[key]).parent.mkdir(parents=True, exist_ok=True)
     for key in ('PI_CODING_AGENT_DIR', 'PI_SESSION_DIR', 'PI_WORKSPACE'):
         Path(env[key]).mkdir(parents=True, exist_ok=True)
+    for key in ('ESPHOME_DATA_DIR', 'XDG_CACHE_HOME', 'FIRMWARE_WORK_DIR', 'FIRMWARE_OUT_DIR'):
+        if env.get(key):
+            Path(env[key]).mkdir(parents=True, exist_ok=True)
     seed_bundled_skills(Path(env['PI_CODING_AGENT_DIR']), skills_path)
     cli_env = dict(env)
     if env.get('ENV_FILE'):

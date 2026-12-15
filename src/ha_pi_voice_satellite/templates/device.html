@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% from "_pagination.html" import pager %}
 {% block title %}Device Options - HA Pi Voice Satellite{% endblock %}
+{% block head %}
+<style>
+  .badge-err { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-border); }
+  .build-actions { justify-content: flex-start; flex-wrap: wrap; gap: 0.6rem; }
+  .build-actions .button, .build-actions button { min-height: 44px; }
+</style>
+{% endblock %}
 {% block content %}
 <h1>Satellite</h1><p class="hint">Configure the ESPHome connection and inspect the live device controls.</p>
 {% if saved %}<div class="alert alert-ok" role="status">Settings saved. Restart the satellite service to apply changes.</div>{% endif %}
@@ -54,20 +61,32 @@
   {% if flash_backup %}
     <div class="alert alert-ok">Backup: <a href="/device/flash/backup/{{ flash_backup }}" download>{{ flash_backup }}</a> — download it now and keep it before flashing.</div>
   {% endif %}
-  {% if firmware %}
+  {% if firmware or built_firmware %}
     {% if not flash_ready %}
       <form action="/device/flash/prepare" method="post" autocomplete="off">
-        <div class="field">
-          <label for="flash-prepare-host">Type the satellite host to create a backup</label>
-          <input id="flash-prepare-host" name="confirm_host" type="text" required placeholder="{{ values.satellite.host }}">
-          <p class="hint">Nothing is flashed yet. This only creates the downloadable pre-flash backup.</p>
+        <div style="display: grid; gap: 1rem">
+          <div class="field">
+            <label for="flash-prepare-host">Type the satellite host to create a backup</label>
+            <input id="flash-prepare-host" name="confirm_host" type="text" required placeholder="{{ values.satellite.host }}">
+            <p class="hint">Nothing is flashed yet. This only creates the downloadable pre-flash backup.</p>
+          </div>
+          <div class="field">
+            <label for="flash-source-prepare">Firmware source</label>
+            <select id="flash-source-prepare" name="source">
+              <option value="bundled"{% if not firmware %} disabled{% endif %}{% if flash_source == 'bundled' %} selected{% endif %}>Bundled image{% if not firmware %} (not available){% endif %}</option>
+              <option value="built" id="flash-source-built-option"{% if not built_firmware %} disabled{% endif %}{% if flash_source == 'built' %} selected{% endif %}>Built from source{% if not built_firmware %} (not built yet){% endif %}</option>
+            </select>
+            <p class="hint">Choose the image that will be included in the backup and flashed.</p>
+          </div>
         </div>
         <div class="actions"><button type="submit" class="button-secondary">Prepare backup</button></div>
       </form>
     {% else %}
       <form action="/device/flash" method="post" autocomplete="off"
-            onsubmit="return confirm('Flash {{ firmware.name }} to {{ values.satellite.host }}? The device will reboot and may be unreachable briefly.');">
+            onsubmit="return confirm('Flash the {{ 'built' if flash_source == 'built' else 'bundled' }} firmware to {{ values.satellite.host }}? The device will reboot and may be unreachable briefly.');">
         <input type="hidden" name="backup" value="{{ flash_backup }}">
+        <input type="hidden" name="source" value="{{ flash_source }}">
+        <p class="hint">Firmware source: <strong>{{ 'Built from source' if flash_source == 'built' else 'Bundled image' }}</strong></p>
         <div class="field">
           <label for="flash-confirm-host">Type the satellite host again to flash</label>
           <input id="flash-confirm-host" name="confirm_host" type="text" required placeholder="{{ values.satellite.host }}">
@@ -76,6 +95,28 @@
       </form>
     {% endif %}
   {% endif %}
+</section>
+
+<section class="card" id="firmware-build">
+  <h2>Build Firmware from Source</h2>
+  {% set build_badge_class = 'badge-ok' if build_state == 'succeeded' else ('badge-active' if build_state == 'building' else ('badge-err' if build_state == 'failed' else 'badge-muted')) %}
+  <div class="alert alert-warn">The first build downloads the ~1.8&nbsp;GB ESP-IDF toolchain into the persistent cache and takes several minutes. Later builds reuse the cache and are much faster.</div>
+  <div class="meta-chips" id="build-artifact-chips">
+    <span class="badge {{ build_badge_class }}" id="build-state" data-state="{{ build_state }}">{{ build_state }}</span>
+    <span class="meta-chip" id="build-artifact-size"{% if not build_artifact %} hidden{% endif %}>{% if build_artifact %}{{ '%.2f'|format(build_artifact.size_bytes / 1048576) }} MB{% endif %}</span>
+    <span class="meta-chip" id="build-artifact-date"{% if not build_artifact %} hidden{% endif %}>{% if build_artifact %}Built {{ build_artifact.built_at_display }}{% endif %}</span>
+    <span class="meta-chip" id="build-artifact-sha"{% if not build_artifact %} hidden{% endif %}>{% if build_artifact %}SHA-256 <code>{{ build_artifact.sha256[:12] }}…</code>{% endif %}</span>
+  </div>
+  {% if build_error %}<div class="alert alert-err" id="build-server-error" role="alert">{{ build_error }}</div>{% endif %}
+  <div class="alert alert-err" id="build-error" role="alert" hidden></div>
+  <div class="actions build-actions">
+    <button type="button" id="build-start"{% if build_state == 'building' %} disabled aria-busy="true"{% else %} aria-busy="false"{% endif %}>Build firmware</button>
+    <button type="button" class="button-secondary" id="build-cancel"{% if build_state != 'building' %} disabled{% endif %}>Cancel build</button>
+    <a id="build-download" class="button button-secondary" href="/device/firmware/built/download" download{% if not built_firmware %} hidden{% endif %}>Download built .bin</a>
+  </div>
+  <p class="hint" id="build-message" role="status" aria-live="polite"></p>
+  <h3 id="build-log-heading">Build log</h3>
+  <pre class="logs" id="build-log" style="max-height: 22rem" role="log" aria-labelledby="build-log-heading" tabindex="0">{{ build_logs }}</pre>
 </section>
 <div class="card" id="page">
   <h2>Device options</h2>
@@ -113,4 +154,196 @@
   {% endfor %}
   {{ pager(controls_page, 'device controls', 'page') }}
 </div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const stateEl = document.getElementById("build-state");
+  if (!stateEl) return;
+  const logEl = document.getElementById("build-log");
+  const startBtn = document.getElementById("build-start");
+  const cancelBtn = document.getElementById("build-cancel");
+  const downloadEl = document.getElementById("build-download");
+  const messageEl = document.getElementById("build-message");
+  const errorEl = document.getElementById("build-error");
+  const serverErrorEl = document.getElementById("build-server-error");
+  const artifactSize = document.getElementById("build-artifact-size");
+  const artifactDate = document.getElementById("build-artifact-date");
+  const artifactSha = document.getElementById("build-artifact-sha");
+  const sourceSelect = document.getElementById("flash-source-prepare");
+  const builtOption = document.getElementById("flash-source-built-option");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let stream = null;
+
+  const badgeFor = (state) => {
+    if (state === "succeeded") return "badge-ok";
+    if (state === "building") return "badge-active";
+    if (state === "failed") return "badge-err";
+    return "badge-muted";
+  };
+  const stateMessage = (state, error) => {
+    if (error) return "";
+    if (state === "succeeded") return "Build succeeded. The firmware is ready to flash or download.";
+    if (state === "failed") return "Build failed. See the log and error below.";
+    if (state === "cancelled") return "Build cancelled.";
+    if (state === "building") return "Building…";
+    return "";
+  };
+  const formatBuiltAt = (value) => {
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return value || "";
+    const pad = (number) => String(number).padStart(2, "0");
+    return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
+  };
+  const setError = (message) => {
+    errorEl.textContent = message || "";
+    errorEl.hidden = !message;
+  };
+  const clearServerError = () => {
+    if (!serverErrorEl) return;
+    serverErrorEl.hidden = true;
+    serverErrorEl.textContent = "";
+  };
+  const setState = (state, message) => {
+    stateEl.textContent = state;
+    stateEl.dataset.state = state;
+    stateEl.className = "badge " + badgeFor(state);
+    const building = state === "building";
+    startBtn.disabled = building;
+    startBtn.setAttribute("aria-busy", building ? "true" : "false");
+    cancelBtn.disabled = !building;
+    messageEl.textContent = message || "";
+  };
+  const updateArtifact = (artifact) => {
+    if (!artifact) return;
+    downloadEl.hidden = false;
+    artifactSize.hidden = false;
+    artifactSize.textContent = `${(Number(artifact.size_bytes || 0) / 1048576).toFixed(2)} MB`;
+    artifactDate.hidden = false;
+    artifactDate.textContent = `Built ${formatBuiltAt(artifact.built_at_display || artifact.built_at)}`;
+    artifactSha.hidden = false;
+    artifactSha.replaceChildren("SHA-256 ");
+    const code = document.createElement("code");
+    code.textContent = `${String(artifact.sha256 || "").slice(0, 12)}…`;
+    artifactSha.append(code);
+    if (builtOption) {
+      builtOption.disabled = false;
+      builtOption.textContent = "Built from source";
+      if (sourceSelect && sourceSelect.value !== "built") {
+        const bundled = sourceSelect.querySelector('option[value="bundled"]');
+        if (bundled && bundled.disabled) sourceSelect.value = "built";
+      }
+    }
+  };
+  const applyStatus = (data, announce = true) => {
+    if (!data) return;
+    const state = data.state || "idle";
+    const error = data.error || "";
+    setState(state, announce ? stateMessage(state, error) : messageEl.textContent);
+    setError(error);
+    updateArtifact(data.artifact);
+  };
+  const refreshStatus = async (announce = true) => {
+    try {
+      const response = await fetch("/device/firmware/build/status", {headers: {Accept: "application/json"}});
+      if (!response.ok) return;
+      applyStatus(await response.json(), announce);
+    } catch (error) {
+      // The SSE stream delivers the next state when it reconnects.
+    }
+  };
+  const nearBottom = () => logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 80;
+  const scrollToLatest = () => logEl.scrollTo({top: logEl.scrollHeight, behavior: reducedMotion.matches ? "auto" : "smooth"});
+  const append = (line) => {
+    const stick = nearBottom();
+    logEl.textContent += (logEl.textContent ? "\n" : "") + line;
+    const lines = logEl.textContent.split("\n");
+    if (lines.length > 500) logEl.textContent = lines.slice(-500).join("\n");
+    if (stick) scrollToLatest();
+  };
+  const closeStream = () => {
+    if (stream) {
+      stream.close();
+      stream = null;
+    }
+  };
+  const connect = () => {
+    if (!("EventSource" in window)) {
+      setError("Live build updates are not supported by this browser. Reload the page to check the build status.");
+      return;
+    }
+    stream = new EventSource("/device/firmware/build/events");
+    stream.onopen = () => {
+      if (stateEl.dataset.state === "building") messageEl.textContent = "Live build updates connected.";
+    };
+    stream.onerror = () => {
+      if (!stream) return;
+      messageEl.textContent = "Build stream disconnected; reconnecting…";
+      refreshStatus(false);
+    };
+    stream.addEventListener("status", (event) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch (error) { return; }
+      applyStatus(data);
+    });
+    stream.addEventListener("log", (event) => {
+      let data;
+      try { data = JSON.parse(event.data); } catch (error) { return; }
+      if (data.line) append(data.line);
+    });
+  };
+
+  startBtn.addEventListener("click", async () => {
+    startBtn.disabled = true;
+    logEl.textContent = "";
+    setError("");
+    clearServerError();
+    try {
+      const response = await fetch("/device/firmware/build", {method: "POST", headers: {Accept: "application/json"}});
+      if (response.status === 409) {
+        setState("building", "A build is already running.");
+        await refreshStatus(false);
+        return;
+      }
+      if (!response.ok) {
+        setError("Could not start the build.");
+        await refreshStatus(false);
+        return;
+      }
+      let data = null;
+      try { data = await response.json(); } catch (error) { data = null; }
+      applyStatus(data || {state: "building"});
+      setState("building", "Build started…");
+    } catch (error) {
+      setError("Could not reach the build service.");
+      await refreshStatus(false);
+    } finally {
+      startBtn.disabled = stateEl.dataset.state === "building";
+    }
+  });
+
+  cancelBtn.addEventListener("click", async () => {
+    cancelBtn.disabled = true;
+    try {
+      const response = await fetch("/device/firmware/build/cancel", {method: "POST", headers: {Accept: "application/json"}});
+      if (!response.ok) {
+        setError(response.status === 409 ? "No build is running." : "Could not cancel the build.");
+        await refreshStatus(false);
+      } else {
+        messageEl.textContent = "Cancelling build…";
+      }
+    } catch (error) {
+      setError("Could not reach the build service.");
+      await refreshStatus(false);
+    } finally {
+      cancelBtn.disabled = stateEl.dataset.state !== "building";
+    }
+  });
+
+  window.addEventListener("pagehide", closeStream);
+  window.addEventListener("beforeunload", closeStream);
+  setState(stateEl.dataset.state || "idle", "");
+  connect();
+})();
+</script>
 {% endblock %}

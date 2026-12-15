@@ -8,7 +8,10 @@ node_modules
 .pytest_cache
 .orchestration
 .ai
-firmware
+firmware/.esphome
+firmware/.venv
+firmware/secrets.yaml
+firmware/stock
 tests
 scripts
 __pycache__

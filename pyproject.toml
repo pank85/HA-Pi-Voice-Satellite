@@ -29,6 +29,7 @@ test = [
 [project.scripts]
 ha-pi-voice-satellite = "ha_pi_voice_satellite.cli:main"
 ha-pi-voice-satellite-ui = "ha_pi_voice_satellite.ui:main"
+ha-pi-firmware = "ha_pi_voice_satellite.firmware_cli:main"
 piper-http = "ha_pi_voice_satellite.piper_http:main"
 
 [tool.setuptools.packages.find]
